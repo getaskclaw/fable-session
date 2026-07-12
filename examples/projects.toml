@@ -1,0 +1,14 @@
+# Example host registry: ~/.config/fable-session/projects.toml
+#
+# One [project.<name>] table per registered project. Host-local absolute
+# paths live here; product/brief settings live in the repo-owned profile.
+# Never put passwords, tokens, keys, or live session values in this file.
+
+[project.example]
+repo = "/srv/example-project"
+profile = "agent-context/profiles/fable-5.toml"
+model = "claude-fable-5"
+effort = "high"
+fallback = "stop"          # MVP accepts only "stop": no automatic model fallback
+permission_mode = "auto"   # required; one of acceptEdits/auto/manual/dontAsk/plan — bypassPermissions is rejected
+tmux_prefix = "ex-"        # launch tmux session names must start with this

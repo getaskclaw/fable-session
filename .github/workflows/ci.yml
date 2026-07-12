@@ -1,0 +1,44 @@
+# CI for fable-session. Deliberately owner/URL-free: the workflow only uses
+# marketplace actions by name and never references a repository URL.
+# Fetching build tooling (setup-python, pip, PyYAML) is allowed; the tests
+# themselves are deterministic and offline.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile all sources
+        run: python3 -m compileall -q src tests
+
+      - name: Install test dependency (PyYAML, workflow validation only)
+        run: python3 -m pip install --quiet PyYAML
+
+      - name: Run the full unit test suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Public-readiness scan of the tracked tree
+        run: python3 tests/public_readiness_check.py
+
+      - name: Install and smoke the CLI
+        run: |
+          python3 -m pip install --quiet .
+          fable-session --version
+          fable-session --help
+          fable-session run --help
+          fable-session audit --help
+          fable-session watch --help
+          claude-context-run --help > /dev/null
+          claude-context-audit-models --help > /dev/null
+          claude-session-watchdog --help > /dev/null
+          python3 -c "from importlib.metadata import distribution; eps = distribution('fable-session').entry_points; assert not any(ep.name == 'fs' for ep in eps), 'fs must never ship'"

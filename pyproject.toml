@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fable-session"
+version = "0.2.0"
+description = "Bounded, pinned Claude Code sessions: launcher, post-run model-purity audit, and exact-lane watchdog. Unofficial; not affiliated with Anthropic."
+requires-python = ">=3.12"
+# Table form: the pinned offline build uses setuptools 68 (pre-PEP-639).
+license = { text = "MIT" }
+
+[project.urls]
+Homepage = "https://github.com/getaskclaw/fable-session"
+Repository = "https://github.com/getaskclaw/fable-session"
+Issues = "https://github.com/getaskclaw/fable-session/issues"
+
+[project.scripts]
+fable-session = "fable_session.cli:main"
+# Deprecated compatibility aliases, retained for exactly one migration
+# release. They delegate to the renamed implementation under the old
+# command names. Never add an `fs` alias.
+claude-context-run = "fable_session.runner:legacy_main"
+claude-context-audit-models = "fable_session.model_audit:legacy_main"
+claude-session-watchdog = "fable_session.watchdog:legacy_main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+fable_session = ["templates/*.md"]
