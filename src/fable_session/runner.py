@@ -37,8 +37,16 @@ Guarantees:
   replacement can be planted at the old path), so paths in these messages
   are labelled display-only and identity comes from the held FD, never
   from re-reading the path;
-- only the verified inline flags ``--append-system-prompt`` /
-  ``--system-prompt`` are used (no file variants);
+- only the verified prompt flags ``--append-system-prompt`` /
+  ``--system-prompt`` are used (no file variants). Since 0.3.0b1 the brief
+  and task payloads never ride the tmux command line: the runner writes
+  them as run-scoped mode-0600 payload files from its single scanned read,
+  and the capture wrapper — after verifying each payload's sha256 against
+  the recorded hash — substitutes the brief for the one
+  :data:`BRIEF_PLACEHOLDER` token in the Claude argv and feeds the task to
+  Claude on stdin (``-p`` with no inline prompt). This also repairs the
+  verified `tmux: command too long` launch failure for large task/brief
+  pairs;
 - launch starts a NEW named tmux session only and fails if the name exists —
   it never adopts, resumes, or replaces an existing session;
 - terminal evidence is captured, not inferred: Claude runs with
@@ -55,9 +63,10 @@ Guarantees:
   future paths but create no stream;
 - user-facing output and the run manifest carry hashes, sizes, and paths —
   never the brief or task prompt contents (the capture argv is recorded
-  with the same redaction). Note the inline brief/task DO appear in the
-  Claude process argv and are visible to same-host process inspection (see
-  README).
+  with the same redaction). The task text appears on NO process command
+  line; the brief is substituted into the Claude argv at exec time and
+  remains visible to same-host process inspection of the Claude process,
+  as do the run-scoped 0600 payload files to the same UID (see README).
 """
 
 from __future__ import annotations
@@ -80,6 +89,7 @@ from .brief import BriefError, parse_task_text, render_brief
 from .config import (
     ALLOWED_PERMISSION_MODES,
     ConfigError,
+    format_budget_usd,
     load_profile,
     resolve_project,
 )
@@ -101,6 +111,17 @@ FORBIDDEN_FLAGS = (
 # session stops — it never silently falls back.
 NO_FALLBACK_SETTINGS = json.dumps({"switchModelsOnFlag": False})
 
+# Substitution slot for the brief payload: the built Claude argv carries
+# this token instead of the brief text; the capture wrapper replaces the
+# single occurrence with the sha256-verified payload at exec time. Must
+# match capture.BRIEF_PLACEHOLDER (pinned by a unit test; capture.py is
+# import-free by design).
+BRIEF_PLACEHOLDER = "@fable-session-brief-payload@"
+
+# Run-scoped private payload file names (mode 0600, inside the run dir).
+BRIEF_PAYLOAD_FILENAME = "brief.payload"
+TASK_PAYLOAD_FILENAME = "task.payload"
+
 # Full tmux session name allowlist: ':' and '.' are tmux target syntax
 # (session:window.pane) and could address other sessions; whitespace and
 # control characters could forge summary lines. Checked with fullmatch():
@@ -116,7 +137,6 @@ _RESERVE_ATTEMPTS = 3
 _SESSION_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "fable-session")
 
 PROG = "fable-session run"
-LEGACY_PROG = "claude-context-run"
 
 
 def find_claude(explicit: Path | None = None, home: Path | None = None) -> Path:
@@ -181,17 +201,47 @@ def capture_wrapper_path() -> Path:
     return Path(__file__).resolve().with_name("capture.py")
 
 
-def build_capture_command(stream_path: Path, claude_cmd: list[str]) -> list[str]:
+def payload_paths(run_id: str, state_dir: Path | None = None) -> tuple[Path, Path]:
+    """Run-scoped private payload files (brief, task) for one run.
+
+    Written 0600 at launch time from the single scanned read; a dry run
+    only describes them and never creates them."""
+    run_dir = state.runs_dir(state_dir) / run_id
+    return run_dir / BRIEF_PAYLOAD_FILENAME, run_dir / TASK_PAYLOAD_FILENAME
+
+
+def build_capture_command(
+    stream_path: Path,
+    claude_cmd: list[str],
+    *,
+    brief_payload: Path,
+    brief_sha256: str,
+    task_payload: Path,
+    task_sha256: str,
+) -> list[str]:
     """Wrap the exact Claude argv in the shell-free capture wrapper.
 
     The wrapper creates ``stream_path`` exclusively (0600, never overwrite
     or follow), hands it to Claude as stdout, and propagates Claude's exit
-    status. No shell, no pipeline, no redirection strings."""
+    status. It also delivers the prompt payloads: the brief payload is
+    hash-verified and substituted for the single :data:`BRIEF_PLACEHOLDER`
+    in the Claude argv, and the task payload is hash-verified and attached
+    as Claude's stdin (``-p`` print mode reads the prompt from stdin). No
+    shell, no pipeline, no redirection strings — and no prompt text on any
+    tmux command line."""
     return [
         sys.executable,
         str(capture_wrapper_path()),
         "--dest",
         str(stream_path),
+        "--brief-payload",
+        str(brief_payload),
+        "--brief-sha256",
+        brief_sha256,
+        "--task-payload",
+        str(task_payload),
+        "--task-sha256",
+        task_sha256,
         "--",
         *claude_cmd,
     ]
@@ -203,14 +253,25 @@ def build_command(
     effort: str,
     permission_mode: str,
     brief_mode: str,
-    brief: str,
-    task_text: str,
     session_id: str,
+    max_budget_usd: str | None = None,
 ) -> list[str]:
-    """Build the pinned Claude command.
+    """Build the pinned Claude command — payload-free by construction.
 
     Model, effort, and permission mode are explicit; no-fallback settings are
     always attached; fallback/resume/permission-bypass flags are never added.
+    ``max_budget_usd`` is the already-canonical decimal string from
+    :func:`config.format_budget_usd`; when set, exactly one
+    ``--max-budget-usd`` argument is emitted, and when ``None`` no budget
+    flag appears at all.
+
+    Prompt payloads never appear here: the brief slot carries only
+    :data:`BRIEF_PLACEHOLDER` (substituted by the capture wrapper from the
+    hash-verified run-scoped payload file at exec time), and ``-p`` is
+    emitted with no inline prompt — the task arrives on Claude's stdin from
+    its own verified payload file. The command therefore stays short and
+    payload-free regardless of task/brief size (the 0.3.0b1 `command too
+    long` repair).
     """
     if permission_mode not in ALLOWED_PERMISSION_MODES:
         raise RunnerError(
@@ -230,6 +291,11 @@ def build_command(
         session_id,
         "--settings",
         NO_FALLBACK_SETTINGS,
+        *(
+            ["--max-budget-usd", max_budget_usd]
+            if max_budget_usd is not None
+            else []
+        ),
         # Structured stdout is the lane's terminal evidence: the stream
         # carries Claude's top-level `result` event, which the watchdog and
         # model audit require and the native session JSONL never contains.
@@ -239,9 +305,10 @@ def build_command(
         "stream-json",
         "--verbose",
         prompt_flag,
-        brief,
+        BRIEF_PLACEHOLDER,
+        # Print mode with NO inline prompt: the task payload arrives on
+        # stdin, so the task text appears on no process command line.
         "-p",
-        task_text,
     ]
     forbidden = [flag for flag in FORBIDDEN_FLAGS if flag in cmd]
     if forbidden:
@@ -250,10 +317,16 @@ def build_command(
 
 
 def redact_command(cmd: list[str], brief: str, task_text: str) -> list[str]:
-    """Replace prompt payloads with hash/size placeholders for logs/manifest."""
+    """Replace prompt payloads with hash/size placeholders for logs/manifest.
+
+    The built command carries only :data:`BRIEF_PLACEHOLDER` in the brief
+    slot; it is rendered as the brief's hash/size token so logs and
+    manifests describe the effective command without any prompt text. The
+    literal brief/task branches remain as defense in depth — no built
+    command contains those payloads anymore."""
     redacted = []
     for arg in cmd:
-        if arg == brief:
+        if arg == BRIEF_PLACEHOLDER or arg == brief:
             redacted.append(
                 f"<brief sha256={sha256_text(brief)[:12]} "
                 f"bytes={len(brief.encode('utf-8'))}>"
@@ -285,11 +358,6 @@ def _parse_args(argv: list[str] | None, prog: str = PROG) -> argparse.Namespace:
     description = (
         "Build (and explicitly launch) a pinned, bounded Claude Code session."
     )
-    if prog == LEGACY_PROG:
-        description += (
-            " This command name is a deprecated compatibility alias of "
-            "'fable-session run', retained for one migration release."
-        )
     parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument("--project", required=True, help="project name from the registry")
     parser.add_argument("--task", required=True, help="absolute path to the task markdown file")
@@ -489,9 +557,18 @@ def run(argv: list[str] | None = None, out=None, prog: str = PROG) -> int:
         )
         status = "dry-run"
 
+    # Canonical budget argument (or None): validated at registry parse
+    # time, re-derived deterministically here before command construction.
+    budget_arg = (
+        format_budget_usd(project.max_budget_usd)
+        if project.max_budget_usd is not None
+        else None
+    )
+
     cmd = build_command(
         claude_bin, project.model, project.effort, project.permission_mode,
-        profile.context_mode, brief, task_text, session_id,
+        profile.context_mode, session_id,
+        max_budget_usd=budget_arg,
     )
     redacted = redact_command(cmd, brief, task_text)
     branch = git_branch(project.repo)
@@ -508,6 +585,12 @@ def run(argv: list[str] | None = None, out=None, prog: str = PROG) -> int:
     print(f"  permission mode: {project.permission_mode} "
           "(pinned via --permission-mode)", file=out)
     print(f"  fallback enforcement: --settings {NO_FALLBACK_SETTINGS}", file=out)
+    if budget_arg is not None:
+        print(f"  max budget: {budget_arg} USD "
+              f"(enforced via --max-budget-usd {budget_arg})", file=out)
+    else:
+        print("  max budget: none configured (no budget flag emitted)",
+              file=out)
     print(f"  host: {platform.node()}", file=out)
     print(f"  project: {project.name}", file=out)
     print(f"  repo: {project.repo} (branch {branch})", file=out)
@@ -524,9 +607,15 @@ def run(argv: list[str] | None = None, out=None, prog: str = PROG) -> int:
         # the capture wrapper will create; Claude's native session JSONL is
         # kept as a separate, clearly named diagnosis path. The capture
         # argv is recorded with the same hash/size redaction as the Claude
-        # command — never prompt contents.
+        # command — never prompt contents. Payload paths are descriptive:
+        # a launch writes them before tmux, a dry run creates nothing.
         stream = stream_transcript_path(run_id, args.state_dir)
-        capture_cmd = build_capture_command(stream, cmd)
+        brief_payload, task_payload = payload_paths(run_id, args.state_dir)
+        capture_cmd = build_capture_command(
+            stream, cmd,
+            brief_payload=brief_payload, brief_sha256=brief_sha,
+            task_payload=task_payload, task_sha256=task_sha,
+        )
         return {
             "tool": f"fable-session {__version__}",
             "run_id": run_id,
@@ -540,6 +629,9 @@ def run(argv: list[str] | None = None, out=None, prog: str = PROG) -> int:
             "fallback": project.fallback,
             "permission_mode": project.permission_mode,
             "no_fallback_settings": NO_FALLBACK_SETTINGS,
+            # Structural metadata only: the validated TOML number (or a
+            # truthful null when no budget is configured).
+            "max_budget_usd": project.max_budget_usd,
             "brief_mode": profile.context_mode,
             "brief_sha256": brief_sha,
             "brief_bytes": brief_bytes,
@@ -551,6 +643,10 @@ def run(argv: list[str] | None = None, out=None, prog: str = PROG) -> int:
             "session_id": session_id,
             "expected_transcript_path": str(stream),
             "native_transcript_path": str(native_transcript),
+            # Run-scoped private payload files (paths + hashes only; a dry
+            # run describes them without creating them).
+            "brief_payload_path": str(brief_payload),
+            "task_payload_path": str(task_payload),
             "tmux_session": args.tmux if args.launch else None,
             "command_redacted": redacted,
             "capture_command_redacted": redact_command(
@@ -593,10 +689,16 @@ def run(argv: list[str] | None = None, out=None, prog: str = PROG) -> int:
         run_id = reservation.run_id
         manifest = build_manifest(run_id)
         # The tmux session runs the capture wrapper (argv only, no shell):
-        # it creates the private stream exclusively and pipes Claude's
-        # structured stdout — terminal `result` included — into it.
+        # it creates the private stream exclusively, verifies and delivers
+        # the prompt payloads (brief via placeholder substitution, task via
+        # stdin), and pipes Claude's structured stdout — terminal `result`
+        # included — into the stream. The tmux command line itself never
+        # carries prompt text.
+        brief_payload, task_payload = payload_paths(run_id, args.state_dir)
         capture_cmd = build_capture_command(
-            stream_transcript_path(run_id, args.state_dir), cmd
+            stream_transcript_path(run_id, args.state_dir), cmd,
+            brief_payload=brief_payload, brief_sha256=brief_sha,
+            task_payload=task_payload, task_sha256=task_sha,
         )
         print(f"  run id: {run_id}", file=out)
         print(f"  structured stream: "
@@ -618,6 +720,23 @@ def run(argv: list[str] | None = None, out=None, prog: str = PROG) -> int:
                 "launch"
             ) from exc
         print(f"  run manifest: {manifest_path} (pending)", file=out)
+        # Write the run-scoped 0600 payload files from the SAME once-read
+        # text that was scanned and hashed (read-once contract), BEFORE
+        # tmux: a lane never starts without its verified payloads in place.
+        try:
+            reservation.write_private_file(
+                BRIEF_PAYLOAD_FILENAME, brief.encode("utf-8")
+            )
+            reservation.write_private_file(
+                TASK_PAYLOAD_FILENAME, task_text.encode("utf-8")
+            )
+        except state.StateError as exc:
+            failure = RunnerError(
+                "no tmux session was started: cannot write the run-scoped "
+                f"prompt payload files ({exc})"
+            )
+            _record_failure_status(reservation, manifest, "failed", failure)
+            raise failure from exc
         try:
             _tmux_new_session(args.tmux, project.repo, capture_cmd)
         except RunnerError as exc:
@@ -660,12 +779,6 @@ def main(argv: list[str] | None = None, prog: str = PROG) -> int:
     except (ConfigError, BriefError, RunnerError, state.StateError) as exc:
         print(f"{prog}: error: {exc}", file=sys.stderr)
         return 2
-
-
-def legacy_main(argv: list[str] | None = None) -> int:
-    """Deprecated ``claude-context-run`` compatibility alias (one migration
-    release only): identical flags and behavior under the old command name."""
-    return main(argv, prog=LEGACY_PROG)
 
 
 if __name__ == "__main__":

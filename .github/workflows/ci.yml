@@ -1,7 +1,10 @@
 # CI for fable-session. Deliberately owner/URL-free: the workflow only uses
-# marketplace actions by name and never references a repository URL.
-# Fetching build tooling (setup-python, pip, PyYAML) is allowed; the tests
-# themselves are deterministic and offline.
+# marketplace actions by name and never references a repository URL. All
+# actions are pinned to verified tag SHAs. Fetching build tooling
+# (setup-python, pip, PyYAML, build, the offline-smoke wheelhouse seed) is
+# allowed in dedicated preparation steps; the tests themselves are
+# deterministic and offline, and the offline install smoke never touches an
+# index during its install phase.
 name: ci
 
 on:
@@ -12,9 +15,14 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # checkout v4 (pinned tag SHA). fetch-depth 0: the full-history
+      # readiness scan must see every reachable commit, not a shallow tip.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      # setup-python v5 (pinned tag SHA).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
@@ -30,15 +38,32 @@ jobs:
       - name: Public-readiness scan of the tracked tree
         run: python3 tests/public_readiness_check.py
 
-      - name: Install and smoke the CLI
+      - name: Public-readiness scan of the FULL history
+        run: python3 tests/full_history_readiness_check.py
+
+      - name: Whitespace hygiene (git diff --check against the empty tree)
+        run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
+
+      - name: Pre-seed the offline-smoke wheelhouse (network allowed HERE only)
         run: |
-          python3 -m pip install --quiet .
+          mkdir -p /tmp/fable-wheelhouse
+          python3 -m pip download --quiet --dest /tmp/fable-wheelhouse --no-deps "setuptools>=77"
+
+      - name: Offline install smoke (no index during the install phase)
+        run: FABLE_SESSION_WHEELHOUSE=/tmp/fable-wheelhouse python3 tests/offline_install_smoke.py
+
+      - name: Build the wheel and sdist
+        run: |
+          python3 -m pip install --quiet build
+          python3 -m build
+
+      - name: Install the built wheel and smoke the CLI
+        run: |
+          python3 -m pip install --quiet dist/*.whl
           fable-session --version
+          fable-session --version | grep -F "0.3.0b1"
           fable-session --help
           fable-session run --help
           fable-session audit --help
           fable-session watch --help
-          claude-context-run --help > /dev/null
-          claude-context-audit-models --help > /dev/null
-          claude-session-watchdog --help > /dev/null
-          python3 -c "from importlib.metadata import distribution; eps = distribution('fable-session').entry_points; assert not any(ep.name == 'fs' for ep in eps), 'fs must never ship'"
+          python3 -c "from importlib.metadata import distribution; eps = distribution('fable-session').entry_points; banned = {'fs', 'claude-context-run', 'claude-context-audit-models', 'claude-session-watchdog'}; assert not any(ep.name in banned for ep in eps), 'removed/forbidden console names must never ship'"

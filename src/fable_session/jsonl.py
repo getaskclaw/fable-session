@@ -63,6 +63,7 @@ Verdict for requested model ``R``:
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -82,6 +83,11 @@ REASON_CONFLICTING_SESSION_IDS = "conflicting_session_id_fields"
 REASON_MISSING_TERMINAL_RESULT = "missing_terminal_result"
 REASON_MULTIPLE_TERMINAL_RESULTS = "multiple_terminal_results"
 REASON_UNSUCCESSFUL_TERMINAL_RESULT = "unsuccessful_terminal_result"
+# Optional usage corruption is an integrity failure for the audit: a
+# transcript whose structural modelUsage cannot be trusted must never
+# falsely prove model purity. A MISSING modelUsage is not corruption —
+# usage is simply reported as an explicit null.
+REASON_MALFORMED_MODEL_USAGE = "malformed_model_usage"
 
 INTEGRITY_REASONS = frozenset(
     {
@@ -94,6 +100,7 @@ INTEGRITY_REASONS = frozenset(
         REASON_MISSING_TERMINAL_RESULT,
         REASON_MULTIPLE_TERMINAL_RESULTS,
         REASON_UNSUCCESSFUL_TERMINAL_RESULT,
+        REASON_MALFORMED_MODEL_USAGE,
     }
 )
 
@@ -126,6 +133,52 @@ LIFECYCLE_INTEGRITY_REASONS = frozenset(
 
 def _nonempty_str(value) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+# Bounded usage aggregation: camelCase modelUsage counters -> stable
+# snake_case output keys. Counters must be non-negative ints (never bools);
+# cost must be a non-negative finite number. Nothing else from modelUsage is
+# ever copied out.
+_USAGE_COUNT_FIELDS = (
+    ("inputTokens", "input_tokens"),
+    ("outputTokens", "output_tokens"),
+    ("cacheReadInputTokens", "cache_read_input_tokens"),
+    ("cacheCreationInputTokens", "cache_creation_input_tokens"),
+    ("webSearchRequests", "web_search_requests"),
+)
+
+
+def _aggregate_model_usage(model_usage) -> tuple[dict | None, bool]:
+    """Aggregate one result's ``modelUsage`` across models.
+
+    Returns ``(usage, malformed)``: a bounded snake_case aggregate and
+    ``False`` when every present field validates; ``(None, True)`` on any
+    structural corruption (non-dict shapes, string/boolean/negative
+    counters, non-finite or negative cost). Fields absent from an entry are
+    tolerated; a missing ``modelUsage`` never reaches this function.
+    """
+    if not isinstance(model_usage, dict):
+        return None, True
+    totals: dict = {out_key: 0 for _, out_key in _USAGE_COUNT_FIELDS}
+    cost = 0.0
+    for entry in model_usage.values():
+        if not isinstance(entry, dict):
+            return None, True
+        for in_key, out_key in _USAGE_COUNT_FIELDS:
+            if in_key in entry:
+                value = entry[in_key]
+                if isinstance(value, bool) or not isinstance(value, int) \
+                        or value < 0:
+                    return None, True
+                totals[out_key] += value
+        if "costUSD" in entry:
+            value = entry["costUSD"]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or not math.isfinite(value) or value < 0:
+                return None, True
+            cost += value
+    totals["total_cost_usd"] = cost
+    return totals, False
 
 
 def _has_text_content(message: dict) -> bool:
@@ -186,6 +239,7 @@ def scan_lifecycle(path: Path | str) -> dict:
     session_ids: set[str] = set()
     result_count = 0
     result_meta: dict | None = None
+    usage_meta: dict | None = None
 
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
         for raw_line in handle:
@@ -251,12 +305,25 @@ def scan_lifecycle(path: Path | str) -> dict:
                 }
                 # With several results none is silently chosen.
                 result_meta = meta if result_count == 1 else None
+                # Bounded usage aggregate for the watchdog's terminal
+                # events: only when structurally available — a missing or
+                # malformed modelUsage yields None (usage corruption is not
+                # lifecycle-relevant and never taints completion evidence).
+                current_usage = None
+                if "modelUsage" in entry:
+                    current_usage, malformed = _aggregate_model_usage(
+                        entry.get("modelUsage")
+                    )
+                    if malformed:
+                        current_usage = None
+                usage_meta = current_usage if result_count == 1 else None
 
     return {
         "schema_version": SCHEMA_VERSION,
         "events": events,
         "result_count": result_count,
         "result": result_meta,
+        "usage": usage_meta,
         "integrity_reasons": sorted(reasons),
         "incomplete_trailing": incomplete_trailing,
         "session_ids": sorted(session_ids),
@@ -280,6 +347,8 @@ def audit_transcript(path: Path | str, requested_model: str) -> dict:
     session_ids: set[str] = set()
     result_meta: dict | None = None
     result_count = 0
+    usage_meta: dict | None = None
+    usage_malformed = False
     # Id of the last unique assistant message with non-empty text; a special
     # False sentinel means the last text message can never be attributed.
     final_text_id: str | None | bool = None
@@ -358,6 +427,15 @@ def audit_transcript(path: Path | str, requested_model: str) -> dict:
                 usage = entry.get("modelUsage")
                 if isinstance(usage, dict):
                     model_usage_keys.update(k for k in usage if _nonempty_str(k))
+                # Bounded usage aggregate: explicit None when absent, an
+                # integrity failure (sticky) when structurally corrupt, and
+                # never chosen from one of several results.
+                current_usage = None
+                if "modelUsage" in entry:
+                    current_usage, malformed = _aggregate_model_usage(usage)
+                    if malformed:
+                        usage_malformed = True
+                usage_meta = current_usage if result_count == 1 else None
                 # Safe fields only; the free-text `result` is never copied.
                 result_meta = {
                     "subtype": _nonempty_str(entry.get("subtype")),
@@ -380,6 +458,10 @@ def audit_transcript(path: Path | str, requested_model: str) -> dict:
     # One completed transcript must carry exactly one successful top-level
     # result event. Anything else — interrupted stream, concatenated runs,
     # errored run, ambiguous is_error — is incomplete integrity evidence.
+    if usage_malformed:
+        # Corrupt optional usage must never falsely prove model purity.
+        reasons.add(REASON_MALFORMED_MODEL_USAGE)
+        usage_meta = None
     if result_count == 0:
         reasons.add(REASON_MISSING_TERMINAL_RESULT)
     elif result_count > 1:
@@ -431,5 +513,6 @@ def audit_transcript(path: Path | str, requested_model: str) -> dict:
         "evidence_complete": evidence_complete,
         "reason_codes": sorted(reasons),
         "result": result_meta,
+        "usage": usage_meta,
         "session_ids": sorted(session_ids),
     }

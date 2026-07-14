@@ -35,7 +35,6 @@ class ModelAuditError(ValueError):
 
 
 PROG = "fable-session audit"
-LEGACY_PROG = "claude-context-audit-models"
 
 
 _EXIT_CODES = {jsonl.VERDICT_PURE: 0, jsonl.VERDICT_MIXED: 1, jsonl.VERDICT_UNKNOWN: 2}
@@ -86,11 +85,6 @@ def _parse_args(argv: list[str] | None, prog: str = PROG) -> argparse.Namespace:
         "Audit a completed Claude Code JSONL transcript for model purity "
         "(PURE=0, MIXED=1, UNKNOWN/error=2)."
     )
-    if prog == LEGACY_PROG:
-        description += (
-            " This command name is a deprecated compatibility alias of "
-            "'fable-session audit', retained for one migration release."
-        )
     parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument(
         "--transcript", help="absolute path to the session JSONL transcript"
@@ -150,6 +144,13 @@ def render_text(audit: dict, transcript: Path) -> str:
             if audit["fallback_models"]
             else ""
         ),
+        # Bounded usage aggregate (0.3.0b1): explicit unavailability instead
+        # of invented zeroes when there is no single trustworthy modelUsage.
+        "usage: " + (
+            " ".join(f"{key}={value}" for key, value in audit["usage"].items())
+            if audit["usage"] is not None
+            else "unavailable (missing, malformed, or ambiguous modelUsage)"
+        ),
         f"evidence complete: {'yes' if audit['evidence_complete'] else 'no'}",
         f"reason codes: {', '.join(audit['reason_codes']) or '—'}",
         f"result: subtype={dash(result.get('subtype'))} "
@@ -182,13 +183,6 @@ def main(argv: list[str] | None = None, prog: str = PROG) -> int:
     else:
         print(render_text(audit, transcript))
     return _EXIT_CODES[audit["verdict"]]
-
-
-def legacy_main(argv: list[str] | None = None) -> int:
-    """Deprecated ``claude-context-audit-models`` compatibility alias (one
-    migration release only): identical flags and behavior under the old
-    command name."""
-    return main(argv, prog=LEGACY_PROG)
 
 
 if __name__ == "__main__":

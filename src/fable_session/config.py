@@ -16,6 +16,7 @@ any Claude command is built.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import tomllib
 from dataclasses import dataclass
@@ -41,8 +42,10 @@ MAX_BRIEF_BYTES = 16384
 
 PROJECT_KEYS = (
     "repo", "profile", "model", "effort", "fallback", "permission_mode",
-    "tmux_prefix",
+    "tmux_prefix", "max_budget_usd",
 )
+# Keys that MAY be absent: 0.2 registries without them stay valid.
+OPTIONAL_PROJECT_KEYS = ("max_budget_usd",)
 PROFILE_KEYS = ("version", "product", "context_mode", "max_brief_bytes", "allowed_roots")
 
 # Project names become TOML keys, run-id components, and summary text: strict
@@ -75,6 +78,39 @@ _SECRET_VALUE_RES = (
 )
 
 
+# Canonical `--max-budget-usd` argv shape: plain decimal digits with an
+# optional fractional part — never exponents, signs, whitespace, inf, or nan.
+_BUDGET_CANONICAL_RE = re.compile(r"[0-9]+(\.[0-9]+)?")
+
+
+def format_budget_usd(value) -> str:
+    """Return the canonical ``--max-budget-usd`` argument for *value*.
+
+    Accepts exactly what :func:`resolve_project` accepts for
+    ``max_budget_usd``: a finite positive TOML number (int or float, never
+    a bool) whose round-trip form is plain decimal. Anything else raises
+    :class:`ConfigError` — validation happens before any Claude command is
+    constructed, so an unsafe budget never reaches an argv.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(
+            f"max_budget_usd must be a TOML number (integer or float), "
+            f"got {value!r}"
+        )
+    if not math.isfinite(value):
+        raise ConfigError(f"max_budget_usd must be finite, got {value!r}")
+    if value <= 0:
+        raise ConfigError(f"max_budget_usd must be positive, got {value!r}")
+    canonical = str(value) if isinstance(value, int) else repr(value)
+    if not _BUDGET_CANONICAL_RE.fullmatch(canonical):
+        raise ConfigError(
+            f"max_budget_usd {value!r} has no safe plain-decimal "
+            f"representation (round-trips as {canonical!r}); use a plain "
+            "decimal like 12.5"
+        )
+    return canonical
+
+
 def find_secret_markers(text: str) -> list[str]:
     """Return human-readable descriptions of secret-shaped content in *text*."""
     hits: list[str] = []
@@ -95,6 +131,9 @@ class ProjectConfig:
     fallback: str
     permission_mode: str
     tmux_prefix: str
+    # Optional enforceable Claude budget: a validated finite positive TOML
+    # number, or None when the registry does not configure one.
+    max_budget_usd: int | float | None = None
 
 
 @dataclass(frozen=True)
@@ -205,7 +244,7 @@ def resolve_project(name: str, registry_path: Path | None = None) -> ProjectConf
     where = f"[project.{name}] in {registry_path}"
     _reject_unknown_and_secret_keys(table, PROJECT_KEYS, where)
     for key in PROJECT_KEYS:
-        if key not in table:
+        if key not in table and key not in OPTIONAL_PROJECT_KEYS:
             raise ConfigError(f"{where}: missing required key '{key}'")
     _reject_secret_values(table, where)
 
@@ -279,6 +318,16 @@ def resolve_project(name: str, registry_path: Path | None = None) -> ProjectConf
             "whitespace and control characters are rejected)"
         )
 
+    # Optional budget: validated as a finite positive TOML number with a
+    # safe canonical decimal form BEFORE any command construction. Absent
+    # means no budget flag is ever emitted (recorded truthfully as None).
+    max_budget_usd = table.get("max_budget_usd")
+    if max_budget_usd is not None:
+        try:
+            format_budget_usd(max_budget_usd)
+        except ConfigError as exc:
+            raise ConfigError(f"{where}: {exc}") from None
+
     return ProjectConfig(
         name=name,
         repo=repo,
@@ -289,6 +338,7 @@ def resolve_project(name: str, registry_path: Path | None = None) -> ProjectConf
         fallback=fallback,
         permission_mode=permission_mode,
         tmux_prefix=tmux_prefix,
+        max_budget_usd=max_budget_usd,
     )
 
 
