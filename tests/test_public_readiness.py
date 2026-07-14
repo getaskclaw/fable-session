@@ -639,8 +639,9 @@ class TestDocsRelativeLinksResolve(unittest.TestCase):
             self.assertTrue(
                 resolved.exists(),
                 f"{path.relative_to(REPO)}: broken relative link {target!r}")
-            self.assertIn(str(REPO), str(resolved),
-                          f"{path.name}: link escapes the repo: {target!r}")
+            self.assertTrue(
+                resolved.is_relative_to(REPO),
+                f"{path.name}: link escapes the repo: {target!r}")
 
     def test_readme_links_resolve(self):
         self.assert_links_resolve(REPO / "README.md")
