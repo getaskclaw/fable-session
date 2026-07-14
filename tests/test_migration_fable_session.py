@@ -329,6 +329,19 @@ class TestOldManifestCompatibility(unittest.TestCase):
         self.assertEqual(rc, 0, f"expected PURE on old manifest; stderr={err.getvalue()}")
         self.assertIn("verdict: PURE", out.getvalue())
 
+    def test_manifest_without_payload_created_flag_is_still_accepted(self):
+        # Backward compatibility for the 0.3.0b1 follow-up field: manifests
+        # written before `payload_files_created` existed carry no such key
+        # and must stay fully readable — nothing keys off it.
+        data = json.loads(self.manifest.read_text(encoding="utf-8"))
+        self.assertNotIn("payload_files_created", data)
+        model_audit = importlib.import_module("fable_session.model_audit")
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(
+                model_audit.main(["--manifest", str(self.manifest)]), 0
+            )
+
     def test_watchdog_reads_old_manifest(self):
         watchdog = importlib.import_module("fable_session.watchdog")
         out, err = io.StringIO(), io.StringIO()

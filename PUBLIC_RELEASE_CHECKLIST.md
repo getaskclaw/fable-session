@@ -68,7 +68,9 @@ published.
 - [ ] `git diff --check "$(git hash-object -t tree /dev/null)" HEAD`
       reports no whitespace errors.
 - [ ] The prerelease tag name is `v0.3.0-beta.1` (distribution version
-      `0.3.0b1`); the tag-triggered `release.yml` workflow re-runs these
+      `0.3.0b1`); `release.yml` enforces this fail-closed via
+      `tests/release_tag_check.py` (only the canonical tag for the
+      checked-out package version may release), re-runs these
       gates, builds the artifacts, generates `SHA256SUMS`, attests build
       provenance, and creates a GitHub prerelease. Package-index
       publication stays out of scope for this prerelease.

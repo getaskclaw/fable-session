@@ -943,6 +943,106 @@ class TestPayloadCommandLength(RunnerFixture):
         self.assertNotEqual(manifest["status"], "launched")
 
 
+class TestPayloadCreationTruthfulness(RunnerFixture):
+    """Follow-up hardening: the manifest states payload REALITY, not intent.
+    `payload_files_created` is False whenever the run-scoped 0600 payload
+    files were not (both) created — every dry run, and every launch record
+    written before or after a payload-write failure — and True only in
+    manifest writes made after BOTH payload files were securely created."""
+
+    def test_dry_run_manifest_records_payloads_not_created(self):
+        rc, _, _ = self.invoke()
+        self.assertEqual(rc, 0)
+        manifest, path = self.read_manifest()
+        self.assertIs(manifest["payload_files_created"], False)
+        self.assertEqual([p.name for p in path.parent.iterdir()],
+                         ["manifest.json"])
+
+    def test_dry_run_flag_stays_deterministic(self):
+        self.invoke()
+        first, _ = self.read_manifest()
+        self.invoke()
+        second, _ = self.read_manifest()
+        self.assertEqual(first, second)
+        self.assertIs(first["payload_files_created"], False)
+
+    def test_launched_manifest_records_payloads_created(self):
+        rc, _, _ = self.invoke_launch("--launch", "--tmux", "ex-demo")
+        self.assertEqual(rc, 0)
+        manifest, path = self.read_manifest()
+        self.assertEqual(manifest["status"], "launched")
+        self.assertIs(manifest["payload_files_created"], True)
+        self.assertTrue((path.parent / "brief.payload").is_file())
+        self.assertTrue((path.parent / "task.payload").is_file())
+
+    def test_pending_manifest_written_before_payloads_says_false(self):
+        seen = {}
+        real_write = runner.state.ReservedRun.write_private_file
+
+        def observing(reservation, name, data):
+            if "pending" not in seen:
+                seen["pending"], _ = self.read_manifest()
+            return real_write(reservation, name, data)
+
+        with mock.patch.object(runner.state.ReservedRun,
+                               "write_private_file", observing):
+            rc, _, _ = self.invoke_launch("--launch", "--tmux", "ex-demo")
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen["pending"]["status"], "pending")
+        self.assertIs(seen["pending"]["payload_files_created"], False)
+
+    def test_tmux_failure_after_payload_creation_records_true(self):
+        with self.assertRaisesRegex(RunnerError, "tmux new-session failed"):
+            self.invoke_launch("--launch", "--tmux", "ex-demo",
+                               side_effect=fake_tmux_run(new_session_rc=1))
+        manifest, path = self.read_manifest()
+        self.assertEqual(manifest["status"], "failed")
+        # Truthful: the payloads WERE created even though tmux failed.
+        self.assertIs(manifest["payload_files_created"], True)
+        self.assertTrue((path.parent / "brief.payload").is_file())
+        self.assertTrue((path.parent / "task.payload").is_file())
+
+    def test_payload_write_failure_keeps_flag_false(self):
+        def failing(reservation, name, data):
+            raise runner.state.StateError("simulated payload write failure")
+
+        with mock.patch.object(runner.state.ReservedRun,
+                               "write_private_file", failing), \
+                mock.patch.object(runner.shutil, "which",
+                                  return_value="/usr/bin/tmux"), \
+                mock.patch.object(runner.subprocess, "run",
+                                  side_effect=fake_tmux_run()):
+            with self.assertRaises((RunnerError, runner.state.StateError)):
+                runner.run(self.argv("--launch", "--tmux", "ex-demo"),
+                           out=io.StringIO())
+        manifest, _ = self.read_manifest()
+        self.assertIn(manifest["status"], ("pending", "failed"))
+        self.assertIs(manifest["payload_files_created"], False)
+
+    def test_partial_payload_failure_keeps_flag_false(self):
+        # One of two payload files written, the second fails: True would be
+        # a lie ("the payload files were created"), so the flag stays False.
+        real_write = runner.state.ReservedRun.write_private_file
+
+        def second_fails(reservation, name, data):
+            if name == runner.TASK_PAYLOAD_FILENAME:
+                raise runner.state.StateError("simulated task payload failure")
+            return real_write(reservation, name, data)
+
+        with mock.patch.object(runner.state.ReservedRun,
+                               "write_private_file", second_fails), \
+                mock.patch.object(runner.shutil, "which",
+                                  return_value="/usr/bin/tmux"), \
+                mock.patch.object(runner.subprocess, "run",
+                                  side_effect=fake_tmux_run()):
+            with self.assertRaises((RunnerError, runner.state.StateError)):
+                runner.run(self.argv("--launch", "--tmux", "ex-demo"),
+                           out=io.StringIO())
+        manifest, _ = self.read_manifest()
+        self.assertIn(manifest["status"], ("pending", "failed"))
+        self.assertIs(manifest["payload_files_created"], False)
+
+
 class TestReadOnceInputs(RunnerFixture):
     """Blocker 1: task/profile are read exactly once; the scanned bytes are
     the launched bytes. Reproduces the reviewed safe-first/secret-second

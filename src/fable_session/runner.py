@@ -647,6 +647,13 @@ def run(argv: list[str] | None = None, out=None, prog: str = PROG) -> int:
             # run describes them without creating them).
             "brief_payload_path": str(brief_payload),
             "task_payload_path": str(task_payload),
+            # Truthful payload REALITY, not intent: False until BOTH
+            # run-scoped 0600 payload files were actually created for a
+            # launch; every dry-run manifest stays False (paths above are
+            # descriptive only). Flipped by the launch path after its
+            # payload writes succeed; absent from pre-0.3.0b1 manifests,
+            # which stay fully readable (nothing keys off it).
+            "payload_files_created": False,
             "tmux_session": args.tmux if args.launch else None,
             "command_redacted": redacted,
             "capture_command_redacted": redact_command(
@@ -737,6 +744,11 @@ def run(argv: list[str] | None = None, out=None, prog: str = PROG) -> int:
             )
             _record_failure_status(reservation, manifest, "failed", failure)
             raise failure from exc
+        # BOTH payload files now really exist: every manifest write from
+        # here on records that truthfully. A partial or failed payload
+        # write above never reaches this line, so its 'failed' record
+        # keeps payload_files_created false.
+        manifest = {**manifest, "payload_files_created": True}
         try:
             _tmux_new_session(args.tmux, project.repo, capture_cmd)
         except RunnerError as exc:

@@ -35,10 +35,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Fail-closed consistency gate BEFORE anything else: the checked-out
+      # package version admits exactly one release tag (0.3.0b1 only from
+      # v0.3.0-beta.1); any other tag name, or an unmapped version shape,
+      # refuses the whole run.
+      - name: Tag / package-version consistency gate (fail closed)
+        run: python3 tests/release_tag_check.py --tag "${GITHUB_REF_NAME}"
+
       - name: Release gates on the exact tagged commit
         run: |
           python3 -m compileall -q src tests
-          python3 -m pip install --quiet PyYAML
+          python3 -m pip install --quiet PyYAML==6.0.2
           python3 -m unittest discover -s tests -v
           python3 tests/public_readiness_check.py
           python3 tests/full_history_readiness_check.py
@@ -47,15 +54,18 @@ jobs:
       - name: Pre-seed the offline-smoke wheelhouse (network allowed HERE only)
         run: |
           mkdir -p /tmp/fable-wheelhouse
-          python3 -m pip download --quiet --dest /tmp/fable-wheelhouse --no-deps "setuptools>=77"
+          python3 -m pip download --quiet --dest /tmp/fable-wheelhouse --no-deps "setuptools==83.0.0"
 
       - name: Offline install smoke (no index during the install phase)
         run: FABLE_SESSION_WHEELHOUSE=/tmp/fable-wheelhouse python3 tests/offline_install_smoke.py
 
-      - name: Build the wheel and sdist
+      # Pinned, tested build toolchain (the seed above satisfies the
+      # pyproject `setuptools>=77` floor); --no-isolation keeps the build
+      # on exactly these versions instead of a floating isolated env.
+      - name: Build the wheel and sdist (pinned toolchain)
         run: |
-          python3 -m pip install --quiet build
-          python3 -m build
+          python3 -m pip install --quiet build==1.5.1 setuptools==83.0.0 wheel==0.47.0
+          python3 -m build --no-isolation
 
       - name: Smoke the built wheel
         run: |

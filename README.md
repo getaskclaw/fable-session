@@ -68,23 +68,33 @@ The tested real-host combination is **Linux with Claude Code 2.1.208**;
 other platforms and CLI versions are not verified and no broader claim is
 made.
 
-Install into an isolated environment:
+> **Pre-PyPI beta — read before installing.** fable-session 0.3.0b1 is
+> **not published on PyPI** and the name is not yet owned there, so do
+> NOT run an unqualified index install (nothing qualifies today, and a
+> same-named package appearing later would be someone else's). Until
+> package-index publication (a later, separate decision), install only
+> from the tag-pinned GitHub source below or a GitHub release artifact —
+> and these commands work **only after** the public `v0.3.0-beta.1`
+> tag exists in the official repository. Before then, build from a checkout
+> (see Development).
+
+Install into an isolated environment from the tag-pinned source:
 
 ```bash
-# pipx
-pipx install fable-session
+# pipx (tag-pinned GitHub source)
+pipx install "git+https://github.com/getaskclaw/fable-session@v0.3.0-beta.1"
 
-# uv
-uv tool install fable-session
+# uv (tag-pinned GitHub source)
+uv tool install "fable-session @ git+https://github.com/getaskclaw/fable-session@v0.3.0-beta.1"
 
-# plain pip, isolated venv
+# plain pip, isolated venv (tag-pinned GitHub source)
 python3.12 -m venv ~/.venvs/fable-session
-~/.venvs/fable-session/bin/pip install fable-session
+~/.venvs/fable-session/bin/pip install "fable-session @ git+https://github.com/getaskclaw/fable-session@v0.3.0-beta.1"
 ```
 
-(Current 0.3.0b1 beta: install from a locally built wheel — see
-Development below; package-index publication is a later, separate
-decision.)
+Alternatively, once the `v0.3.0-beta.1` GitHub prerelease exists, download
+its attested wheel plus `SHA256SUMS`, verify the checksum, and install the
+wheel file directly.
 
 ### Dry run (default — starts nothing)
 
@@ -500,7 +510,13 @@ The **brief** is substituted into the Claude argv at exec time, so it
 payload files themselves are readable by the same UID. Do not put anything
 in a task file that other users of the same host must not see;
 secret-shaped content is rejected before launch. A dry run writes only the
-manifest — it leaves no payload material behind.
+manifest — it leaves no payload material behind, and its manifest records
+`payload_files_created: false` (payload paths are descriptive only). A
+launch manifest carries `payload_files_created: true` only in records
+written after **both** run-scoped payload files were actually created;
+records written before that point (the `pending` record, or a `failed`
+record after a payload-write failure) truthfully say `false`. Manifests
+from earlier releases lack the key and stay fully readable.
 
 ## Migrating from claude-context-tools 0.1.x
 

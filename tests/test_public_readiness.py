@@ -279,9 +279,43 @@ class TestPublicBetaDocs(unittest.TestCase):
     def test_readme_has_an_installation_section(self):
         text = self.read()
         self.assertIn("## Install", text)
-        self.assertIn("pipx install fable-session", text)
-        self.assertIn("uv tool install fable-session", text)
-        self.assertIn("pip install fable-session", text)
+        # Pre-index beta: every install form is tag-pinned to the reviewed
+        # prerelease tag — never a bare index name.
+        pinned = "git+https://github.com/getaskclaw/fable-session@v0.3.0-beta.1"
+        self.assertIn(f'pipx install "{pinned}"', text)
+        self.assertIn(f'uv tool install "fable-session @ {pinned}"', text)
+        self.assertIn(f'pip install "fable-session @ {pinned}"', text)
+
+    def test_readme_never_recommends_unqualified_index_installs(self):
+        # Until the name is actually owned/published on the package index,
+        # an unqualified install could fetch nothing — or a squatter.
+        text = self.read()
+        for banned in ("pipx install fable-session",
+                       "uv tool install fable-session",
+                       "pip install fable-session"):
+            self.assertNotIn(banned, text,
+                             f"unqualified command recommended: {banned!r}")
+
+    def test_readme_pre_index_warning_precedes_every_install_command(self):
+        text = self.read()
+        warning = text.find("not published on PyPI")
+        self.assertNotEqual(warning, -1, "the pre-index warning is missing")
+        installs = [idx for idx in (text.find("pipx install"),
+                                    text.find("uv tool install"),
+                                    text.find("pip install"))
+                    if idx != -1]
+        self.assertTrue(installs)
+        self.assertLess(warning, min(installs),
+                        "the pre-index warning must come before every "
+                        "install command")
+        # Honest availability claim: tag-pinned installs work only once the
+        # public tag exists.
+        self.assertIn("only after", text)
+        self.assertIn("tag exists", text)
+
+    def test_readme_documents_the_payload_created_flag(self):
+        text = self.read()
+        self.assertIn("payload_files_created", text)
 
     def test_readme_lists_prerequisites_and_the_tested_combination(self):
         text = self.read()
@@ -383,6 +417,44 @@ PINNED_GH_RELEASE = (
     "softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65"
 )
 
+# CI/release-only Python tooling, pinned to the explicitly tested versions.
+# Drift is a deliberate re-test, never a silent float.
+PINNED_TOOLING = ("PyYAML==6.0.2", "build==1.5.1", "setuptools==83.0.0",
+                  "wheel==0.47.0")
+
+
+def assert_workflow_python_tooling_is_pinned(testcase, text):
+    """Every executable pip install/download of an index package must be
+    ==-pinned.
+
+    Only executable workflow lines count: YAML comment lines are
+    documentation and may legitimately mention floating floors (e.g. the
+    pyproject `setuptools>=77` metadata) without installing anything.
+    Local paths (dist/*.whl) and flags are exempt; bare requirement names
+    or floating specifiers (>=) in executable lines are findings.
+    """
+    for pin in PINNED_TOOLING:
+        testcase.assertIn(pin, text, f"workflow must pin {pin}")
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue  # comment/documentation, not an executable spec
+        testcase.assertNotIn(
+            "setuptools>=", stripped,
+            f"floating setuptools specifier must be pinned: {stripped}")
+        if "pip install" not in stripped and "pip download" not in stripped:
+            continue
+        words = stripped.split()
+        verb = "install" if "install" in words else "download"
+        for word in words[words.index(verb) + 1:]:
+            spec = word.strip('"').strip("'")
+            if spec.startswith("-") or "/" in spec or not spec:
+                continue
+            testcase.assertIn(
+                "==", spec,
+                f"unpinned requirement {spec!r} in workflow line: {stripped}",
+            )
+
 
 class TestCiWorkflow(unittest.TestCase):
     def read(self):
@@ -433,6 +505,24 @@ class TestCiWorkflow(unittest.TestCase):
         text = self.read()
         self.assertIn("dist/*.whl", text)
         self.assertIn("fable-session --version", text)
+
+    def test_top_level_permissions_are_least_privilege(self):
+        import yaml
+
+        data = yaml.safe_load(self.read())
+        self.assertEqual(
+            data.get("permissions"), {"contents": "read"},
+            "ci.yml must declare exactly `permissions: contents: read` at "
+            "the top level — CI only ever reads the repository",
+        )
+        for name, job in data["jobs"].items():
+            self.assertNotIn(
+                "permissions", job,
+                f"job '{name}' must not widen the read-only default",
+            )
+
+    def test_ci_python_tooling_is_pinned(self):
+        assert_workflow_python_tooling_is_pinned(self, self.read())
 
 
 class TestPrereleaseWorkflow(unittest.TestCase):
@@ -493,6 +583,9 @@ class TestPrereleaseWorkflow(unittest.TestCase):
         # yaml parse sanity for permissions
         data = yaml.safe_load(text)
         self.assertEqual(data["permissions"]["attestations"], "write")
+
+    def test_release_python_tooling_is_pinned(self):
+        assert_workflow_python_tooling_is_pinned(self, self.read())
 
     def test_pypi_publication_stays_out_of_scope(self):
         lowered = self.read().lower()
