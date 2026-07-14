@@ -457,6 +457,171 @@ class TestBeginnerReadme(unittest.TestCase):
                          f"{SCREENSHOT_RELPATH} must be git-tracked")
 
 
+VALIDATION = REPO / "docs" / "VALIDATION.md"
+
+# The verified evidence of the one real smoke (Linux, Claude Code
+# 2.1.208): exact marker, exact measured cost, and the budget value that
+# was only a smoke-test fixture. Fixed facts, quoted verbatim.
+SMOKE_MARKER = "FABLE_BETA1_SMOKE_OK"
+SMOKE_COST = "$0.15400099999999997"
+SMOKE_BUDGET_FLAG = "--max-budget-usd 0.5"
+
+
+class TestEvidenceFirstReadme(unittest.TestCase):
+    """The README answers why try / why trust / who it is for / what is
+    still limited — with verified evidence only, a link to the validation
+    record, and no marketing superlatives. Phrase needles only: no
+    snapshots, no exact line or test counts."""
+
+    def read(self):
+        return (REPO / "README.md").read_text(encoding="utf-8")
+
+    def test_readme_has_the_four_evidence_sections(self):
+        text = self.read()
+        for heading in ("## Why try it?", "## Why trust it?",
+                        "## Who should try it", "## Current limits"):
+            self.assertIn(heading, text, f"heading missing: {heading!r}")
+
+    def test_why_try_names_the_practical_gains_without_promises(self):
+        flat = _norm(self.read())
+        for needle in ("repeatable", "pinned", "no automatic fallback",
+                       "exact-lane", "model", "audit"):
+            self.assertIn(needle, flat, f"why-try gain missing: {needle!r}")
+        # Never a promise of pause avoidance.
+        self.assertIn("does not guarantee", flat)
+
+    def test_why_trust_uses_only_the_verified_evidence(self):
+        text = self.read()
+        flat = _norm(text)
+        for needle in ("500+", "protected", "standard library",
+                       "every reachable", "offline", "commit shas",
+                       "claude code 2.1.208", "stdin", "haiku"):
+            self.assertIn(needle, flat, f"evidence missing: {needle!r}")
+        # The one real smoke, quoted exactly.
+        self.assertIn(SMOKE_MARKER, text)
+        self.assertIn("PURE", text)
+        self.assertIn(SMOKE_COST, text)
+        # The budget was a smoke-test fixture, never a normal default.
+        self.assertIn(SMOKE_BUDGET_FLAG, text)
+        self.assertIn("smoke-test fixture", flat)
+
+    def test_audience_covers_fit_and_non_fit(self):
+        flat = _norm(self.read())
+        for needle in ("orchestrator", "hermes",
+                       "not a claude replacement", "one-off chat"):
+            self.assertIn(needle, flat, f"audience wording missing: {needle!r}")
+
+    def test_current_limits_are_honest(self):
+        flat = _norm(self.read())
+        for needle in ("public beta", "fleet scheduler", "same uid",
+                       "process command line", "manual",
+                       "claude code 2.1.208"):
+            self.assertIn(needle, flat, f"limit missing: {needle!r}")
+
+    def test_readme_links_the_validation_record(self):
+        self.assertIn("docs/VALIDATION.md", self.read())
+
+    def test_readme_makes_no_marketing_claims(self):
+        plain = self.read().replace("**", "").lower()
+        flat = " ".join(plain.split())
+        for banned in ("production-ready", "production ready",
+                       "testimonial", "battle-tested", "blazing"):
+            self.assertNotIn(banned, flat, f"marketing claim: {banned!r}")
+        self.assertNotRegex(plain, r"\bbest\b",
+                            "superlative 'best' is banned")
+
+
+class TestOneWatchFollowLifecycle(unittest.TestCase):
+    """Beginner docs teach exactly one `watch --manifest ... --follow`
+    that exits at the lane's terminal state — never repeated `--once`
+    scans. The deep reference still documents every watch mode."""
+
+    def docs(self):
+        return (("README.md", (REPO / "README.md").read_text("utf-8")),
+                ("docs/QUICKSTART.md", QUICKSTART.read_text("utf-8")))
+
+    def test_beginner_docs_watch_with_follow_not_once(self):
+        for name, text in self.docs():
+            with self.subTest(doc=name):
+                self.assertIn("--follow", text,
+                              f"{name}: beginner watch must use --follow")
+                self.assertNotIn("--once", text,
+                                 f"{name}: no repeated --once scans")
+                self.assertIn("terminal state", _norm(text),
+                              f"{name}: watcher must exit at terminal state")
+
+    def test_quickstart_audits_after_the_watcher_exits(self):
+        text = QUICKSTART.read_text("utf-8")
+        self.assertLess(text.find("--follow"),
+                        text.find("fable-session audit"),
+                        "audit must come after the one --follow watch")
+        self.assertIn("watcher exits", _norm(text))
+
+    def test_reference_still_documents_every_watch_mode(self):
+        text = REFERENCE.read_text("utf-8")
+        self.assertIn("--once", text)
+        self.assertIn("--follow", text)
+
+
+class TestValidationRecord(unittest.TestCase):
+    """docs/VALIDATION.md is the compact, privacy-safe evidence record:
+    date, version, scope, results, and explicit limitations — never
+    hostnames, usernames, absolute paths, session ids, credentials,
+    prompts, or transcript text (the tree-wide scans enforce the leak
+    side; these needles enforce the evidence side)."""
+
+    def read(self):
+        self.assertTrue(VALIDATION.is_file(), "docs/VALIDATION.md missing")
+        return VALIDATION.read_text(encoding="utf-8")
+
+    def test_record_carries_the_exact_smoke_evidence(self):
+        text = self.read()
+        for needle in ("0.3.0b1", "2.1.208", SMOKE_MARKER, "PURE",
+                       SMOKE_COST, SMOKE_BUDGET_FLAG, "Linux"):
+            self.assertIn(needle, text, f"evidence missing: {needle!r}")
+        flat = _norm(text)
+        for needle in ("stdin", "haiku", "smoke-test fixture", "one smoke",
+                       "--follow"):
+            self.assertIn(needle, flat, f"wording missing: {needle!r}")
+
+    def test_record_names_the_deterministic_gates(self):
+        flat = _norm(self.read())
+        for needle in ("unit test", "tracked tree", "every tracked blob",
+                       "offline", "commit shas", "whitespace"):
+            self.assertIn(needle, flat, f"gate missing: {needle!r}")
+
+    def test_record_states_date_and_explicit_limitations(self):
+        text = self.read()
+        self.assertRegex(text, r"\b2026-\d{2}-\d{2}\b",
+                         "the record must carry an ISO date")
+        flat = _norm(text)
+        self.assertIn("limitations", flat)
+        for needle in ("one smoke on one host", "not", "guarantee"):
+            self.assertIn(needle, flat)
+
+    def test_record_never_overclaims(self):
+        flat = _norm(self.read())
+        for banned in ("production-ready", "production ready",
+                       "battle-tested"):
+            self.assertNotIn(banned, flat, f"overclaim: {banned!r}")
+        # Broader claims are allowed only as explicit negations
+        # ("not a performance benchmark", "not an adoption signal").
+        for word in ("benchmark", "adoption"):
+            if word in flat:
+                self.assertIn("not a", flat)
+                self.assertNotIn(f"proven {word}", flat)
+
+    def test_record_is_tracked_and_linked_from_the_readme(self):
+        out = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "docs/VALIDATION.md"],
+            cwd=REPO, capture_output=True, text=True,
+        )
+        self.assertEqual(out.returncode, 0,
+                         "docs/VALIDATION.md must be git-tracked")
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        self.assertIn("docs/VALIDATION.md", readme)
+
+
 LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
 
 

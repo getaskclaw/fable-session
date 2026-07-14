@@ -66,6 +66,82 @@ structured event, and what happens next is your decision. The scope of
 this tool is stopping *accidental* pauses caused by oversized context,
 and making every run's outcome provable after the fact.
 
+## Why try it?
+
+If you already run Claude Code by hand, each fable-session launch adds
+four small, practical things:
+
+- **a smaller, repeatable task context** — one task file plus a
+  byte-budgeted repo profile build the brief, so the same inputs give
+  the same small context every time;
+- **pinned Fable 5 with no automatic fallback** — the pinned model
+  either serves the session or the session stops; nothing silently
+  switches or retries;
+- **one exact-lane watcher** — a single `watch --follow` on the run's
+  own manifest reports lifecycle events and exits by itself at the
+  terminal state;
+- **a model and usage audit afterwards** — proof, from the session's
+  own JSONL evidence, of which models served it and what it cost.
+
+This removes *accidental* pause triggers; it does not guarantee that a
+session is never paused — a real pause still stops the run.
+
+## Why trust it?
+
+Every claim here is verified, not promised:
+
+- **500+ automated tests** run behind protected-main GitHub CI;
+- the runtime is **Python standard library only**, zero dependencies;
+- public-readiness gates scan the tracked tree **and every reachable
+  Git blob** for internal identifiers and credential-shaped content;
+- CI installs the wheel **offline** and dry-runs the installed CLI;
+- every GitHub Action is **pinned to exact commit SHAs**;
+- **one real smoke** on Linux with Claude Code 2.1.208 ran the whole
+  lifecycle: the task reached Claude on stdin, the launch accepted
+  `--max-budget-usd 0.5` (a smoke-test fixture only — a registry with
+  no budget key emits no budget flag), the `--follow` watcher emitted
+  a bounded usage summary and exited by itself, the session returned
+  the exact marker `FABLE_BETA1_SMOKE_OK`, and the audit reported
+  `PURE` for actor messages while honestly reporting auxiliary Haiku
+  use. Total measured cost: `$0.15400099999999997`.
+
+The compact, privacy-safe record of that smoke — including what it does
+*not* prove — is [docs/VALIDATION.md](docs/VALIDATION.md).
+
+## Who should try it — and who should not
+
+A good fit if:
+
+- you run **important or long Claude Code sessions on Fable 5** and
+  want each one launched with a small, bounded, repeatable context;
+- you are an **operator who needs reproducible evidence** — manifests,
+  lifecycle events, and exit codes you can script against;
+- you drive sessions from an **orchestrator such as Hermes** and want
+  one watcher and one audit per lane.
+
+Not a fit:
+
+- it is **not a Claude replacement** — you still bring your own
+  installed, authenticated Claude Code CLI;
+- it never helps **bypass safeguards**, and it never runs automatic
+  retries or swarms of sessions;
+- for a **casual one-off chat**, registering a project and writing a
+  task file is more ceremony than the chat is worth.
+
+## Current limits
+
+The honest edges of this public beta:
+
+- **Linux with Claude Code 2.1.208** is the only verified combination;
+  other platforms and CLI versions are unverified;
+- **Python 3.12+ and tmux are required**, and setup is manual — you
+  write the registry, profile, and task files yourself;
+- task and brief payload files are **readable by processes of your
+  same UID**, and the brief stays visible on the Claude **process
+  command line** — never put secrets in a task file;
+- this is a **public beta**, not a fleet scheduler: one session, one
+  watcher, one audit at a time.
+
 ## Prerequisites
 
 - **Linux** — the tested real-host combination is Linux with
@@ -127,17 +203,18 @@ One console command, three subcommands — the whole lifecycle:
 
 ```bash
 fable-session run   --project example-api --task /abs/task.md --launch --tmux api-example
-fable-session watch --manifest /abs/runs/<run-id>/manifest.json --once
+fable-session watch --manifest /abs/runs/<run-id>/manifest.json --follow
 fable-session audit --manifest /abs/runs/<run-id>/manifest.json
 ```
 
 - `fable-session run` — resolve a registered project, build the bounded
   brief, construct the exact Claude CLI command, and (only with
   `--launch`) start it in a **new** tmux session;
-- `fable-session watch` — monitor exactly one launched session's
-  structured JSONL stream and report lifecycle events (pauses and
-  refusals included) without ever acting on the session;
-- `fable-session audit` — the post-run model audit: prove from the
+- `fable-session watch` — follow exactly one launched session's
+  structured JSONL stream, reporting lifecycle events (pauses and
+  refusals included) without ever acting on the session, and exit by
+  itself at the lane's terminal state;
+- `fable-session audit` — after the watcher exits: prove from the
   session's own transcript which models actually served it.
 
 Every option, guarantee, and edge case is specified in the
@@ -161,6 +238,8 @@ are documented in the
   configuration, run state, audit verdicts, watchdog events, privacy
   contract, migration from claude-context-tools, development, and
   release notes;
+- [Validation record](docs/VALIDATION.md) — the privacy-safe evidence
+  for the one real smoke and the deterministic release gates;
 - [Security policy](SECURITY.md) — how to report a vulnerability
   (GitHub private vulnerability reporting only);
 - [examples/projects.toml](examples/projects.toml) — a commented

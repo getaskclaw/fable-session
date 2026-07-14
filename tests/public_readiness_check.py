@@ -52,7 +52,16 @@ Scope and rules:
   screenshot at docs/assets/fable-5-session-paused.jpg with its visible
   message transcribed as indexable plain text, the no-bypass wording,
   and working links to docs/QUICKSTART.md and docs/REFERENCE.md (both
-  must exist).
+  must exist);
+- verifies the evidence-first README contract: explicit Why try it? /
+  Why trust it? / Who should try it / Current limits sections, backed
+  only by verified evidence (the deterministic gates plus the one real
+  Linux / Claude Code 2.1.208 smoke), honest audience and limits
+  wording, a link to the privacy-safe docs/VALIDATION.md record (which
+  must exist and carry the smoke evidence), no marketing superlatives,
+  and a beginner lifecycle of exactly one ``watch --follow`` that exits
+  at the terminal state (never repeated ``--once`` scans) in README and
+  Quickstart.
 
 Exit codes: 0 ready (current tree only — git HISTORY is explicitly not
 covered and must not be pushed publicly; see PUBLIC_RELEASE_CHECKLIST.md),
@@ -470,6 +479,9 @@ def check_notices(findings: list[str]) -> None:
         if not (REPO / path).is_file():
             findings.append(f"{path} missing")
     check_beginner_readme(findings, text, plain)
+    check_evidence_readme(findings, text, plain)
+    check_lifecycle_docs(findings, text)
+    check_validation_record(findings)
 
 
 def check_beginner_readme(findings: list[str], text: str,
@@ -508,6 +520,109 @@ def check_beginner_readme(findings: list[str], text: str,
     for path in ("docs/QUICKSTART.md", "docs/REFERENCE.md", screenshot):
         if not (REPO / path).is_file():
             findings.append(f"{path} missing")
+
+
+def check_evidence_readme(findings: list[str], text: str,
+                          plain: str) -> None:
+    """Evidence-first README contract: explicit why-try / why-trust /
+    audience / limits sections backed only by verified evidence, a link
+    to the privacy-safe validation record, and no marketing claims.
+    Needles are short phrases, never snapshots or exact counts."""
+    flat = " ".join(plain.split())
+    for heading in ("## Why try it?", "## Why trust it?",
+                    "## Who should try it", "## Current limits"):
+        if heading not in text:
+            findings.append(
+                f"README.md: evidence section heading missing ({heading!r})")
+    # Why try it? — the practical gain, without promising pause avoidance.
+    for needle in ("repeatable", "pinned", "no automatic fallback",
+                   "exact-lane", "does not guarantee"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: why-try wording missing ({needle!r})")
+    # Why trust it? — only the verified evidence.
+    for needle in ("500+", "protected", "standard library",
+                   "every reachable", "offline", "commit shas",
+                   "--max-budget-usd 0.5", "smoke-test fixture",
+                   "$0.15400099999999997", "haiku", "claude code 2.1.208"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: verified-evidence wording missing ({needle!r})")
+    if "FABLE_BETA1_SMOKE_OK" not in text:
+        findings.append(
+            "README.md: the exact smoke marker FABLE_BETA1_SMOKE_OK missing")
+    if "PURE" not in text:
+        findings.append("README.md: the audited PURE verdict is missing")
+    # Audience: who it is for, who it is not for.
+    for needle in ("orchestrator", "hermes", "not a claude replacement",
+                   "one-off chat"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: audience wording missing ({needle!r})")
+    # Current limits: honest edges of the public beta.
+    for needle in ("public beta", "fleet scheduler", "same uid",
+                   "process command line", "manual"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: current-limits wording missing ({needle!r})")
+    if "docs/VALIDATION.md" not in text:
+        findings.append("README.md: link to docs/VALIDATION.md missing")
+    for banned in ("production-ready", "production ready"):
+        if banned in flat:
+            findings.append(
+                f"README.md: unverified marketing claim ({banned!r})")
+    if re.search(r"\bbest\b", plain):
+        findings.append("README.md: superlative 'best' is banned")
+
+
+def check_lifecycle_docs(findings: list[str], readme_text: str) -> None:
+    """Beginner lifecycle: exactly one ``watch --follow`` that exits at
+    the lane's terminal state — never repeated ``--once`` scans — in the
+    README and the Quickstart. The deep reference still documents every
+    watch mode and is out of scope here."""
+    docs = [("README.md", readme_text)]
+    quickstart = REPO / "docs" / "QUICKSTART.md"
+    if quickstart.is_file():
+        docs.append(("docs/QUICKSTART.md",
+                     quickstart.read_text(encoding="utf-8")))
+    for name, text in docs:
+        if "--follow" not in text:
+            findings.append(
+                f"{name}: the beginner watch lifecycle must use one "
+                "`watch --manifest ... --follow`")
+        if "--once" in text:
+            findings.append(
+                f"{name}: beginner docs must not teach repeated --once "
+                "scans — one --follow watcher exits at the terminal state")
+        if "terminal state" not in _flat(text):
+            findings.append(
+                f"{name}: must say the watcher exits at the terminal state")
+
+
+def check_validation_record(findings: list[str]) -> None:
+    """docs/VALIDATION.md: the compact, privacy-safe evidence record for
+    the one real smoke and the deterministic release gates — with the
+    smoke facts, the budget-fixture honesty, and explicit limitations."""
+    path = REPO / "docs" / "VALIDATION.md"
+    if not path.is_file():
+        findings.append("docs/VALIDATION.md missing")
+        return
+    text = path.read_text(encoding="utf-8")
+    flat = _flat(text)
+    for needle in ("0.3.0b1", "2.1.208", "FABLE_BETA1_SMOKE_OK", "PURE",
+                   "$0.15400099999999997", "--max-budget-usd 0.5"):
+        if needle not in text:
+            findings.append(
+                f"docs/VALIDATION.md: evidence field missing ({needle!r})")
+    for needle in ("limitations", "smoke-test fixture", "haiku", "stdin",
+                   "one smoke"):
+        if needle not in flat:
+            findings.append(
+                f"docs/VALIDATION.md: required wording missing ({needle!r})")
+    for banned in ("production-ready", "production ready"):
+        if banned in flat:
+            findings.append(
+                f"docs/VALIDATION.md: unverified claim ({banned!r})")
 
 
 def main() -> int:

@@ -126,27 +126,32 @@ The session starts inside a **new** tmux session named
 two commands take exactly that path. (A launch gets a fresh random
 run id, so it is not the same path your dry run printed.)
 
-## 7. Watch it (one scan)
+## 7. Watch it (one watcher, exits by itself)
 
-Point the watchdog at the launch manifest for a single scan:
+Point the watchdog at the launch manifest with `--follow`. One watcher
+per session is the whole lifecycle: it polls only this lane's transcript
+and exits on its own when the lane reaches a terminal state — you never
+re-run it:
 
 ```bash
 fable-session watch \
   --manifest "$HOME/.local/state/fable-session/runs/<run-id>/manifest.json" \
-  --once
+  --follow
 ```
 
-Silence means nothing new happened. Each confirmed lifecycle event is one
-compact JSON line — `completed` when the session finished, or
-`refusal_pause` if Fable 5's safeguards genuinely paused it. A real pause
-is recorded and the run stops: fable-session does not continue a paused
-run, does not edit or retry a flagged prompt, and does not switch models.
-What happens next in that tmux window is your decision as a human.
+Silence means nothing new has happened yet. Each confirmed lifecycle
+event is one compact JSON line — `completed` (with a bounded usage
+summary) when the session finished, or `refusal_pause` if Fable 5's
+safeguards genuinely paused it. A real pause is recorded and the run
+stops: fable-session does not continue a paused run, does not edit or
+retry a flagged prompt, and does not switch models. What happens next in
+that tmux window is your decision as a human.
 
 ## 8. Audit it
 
-After the session finishes, prove which model actually served it — from
-the session's own JSONL evidence, using the same manifest:
+After the watcher exits, the session has reached a terminal state — now
+prove which model actually served it, from the session's own JSONL
+evidence, using the same manifest:
 
 ```bash
 fable-session audit \
