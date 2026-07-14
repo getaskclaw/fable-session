@@ -10,13 +10,13 @@ Pins the resolved license decision and the official public location:
   URLs at https://github.com/getaskclaw/fable-session;
 - README, PUBLIC_RELEASE_CHECKLIST.md, and SECURITY.md truthfully identify
   MIT, the official repository URL, and GitHub private vulnerability
-  reporting — the official PRIVATE repository exists and is reserved for
-  the independently reviewed clean-history root (nothing pushed), so the
-  docs must neither claim it is still uncreated, nor claim it is
-  public/published, nor pin its transient momentary state (empty /
-  commitless / zero-ref claims would be falsified by the approved
-  clean-root push), and SECURITY must not claim the private-reporting
-  channel was verified enabled;
+  reporting — the official repository is PUBLIC, holds exactly the
+  independently reviewed clean history, and has private vulnerability
+  reporting enabled and verified (recorded in the checklist), so the docs
+  must neither claim it is still uncreated or private, nor claim the
+  `v0.3.0-beta.1` GitHub prerelease exists before its tag workflow
+  succeeds, nor pin a transient momentary state (empty / commitless /
+  zero-ref claims);
 - the readiness checker (tests/public_readiness_check.py) fails the tree
   if any of the above regresses: LICENSE absent or non-MIT, metadata
   reverted to the old placeholder, official URLs drifting, or the docs
@@ -59,17 +59,28 @@ EXPECTED_SCRIPTS = {
 STALE_PLACEHOLDER = "Propri" + "etary"
 STALE_BLOCKER_WORD = "undec" + "ided"
 
-# The official repository now exists (private; nothing pushed). Stale
-# wording claiming it is uncreated — and SECURITY conditioning its
-# reporting channel on a future publication — is composed from fragments so
-# no tracked file ever contains it literally. Docs wrap lines, so needle
-# scans run on whitespace-normalized text (see flat()).
+# The official repository now exists (public). Stale wording claiming it
+# is uncreated — and SECURITY conditioning its reporting channel on a
+# future publication — is composed from fragments so no tracked file ever
+# contains it literally. Docs wrap lines, so needle scans run on
+# whitespace-normalized text (see flat()).
 STALE_UNCREATED_NEEDLES = (
     "not been " + "created",
     "not yet " + "created",
     "not " + "created yet",
 )
 STALE_FUTURE_PUBLICATION = "once the repository is " + "published"
+
+# The repository is PUBLIC since the visibility flip; release docs
+# regressing to the pre-flip private state are stale. Composed so no
+# tracked file contains the claims literally; matched
+# whitespace-normalized.
+STALE_PRIVATE_NEEDLES = (
+    "official private " + "repository",
+    "repository is " + "private",
+    "while the repository is " + "private",
+    "still " + "private",
+)
 
 # Transient truths must never be pinned in release docs: the moment the
 # reviewed clean-history root is pushed, any claim that the repository is
@@ -218,7 +229,7 @@ class TestDocsIdentifyMitTruthfully(unittest.TestCase):
         self.assertNotIn(STALE_PLACEHOLDER.lower(), lowered)
         self.assertNotIn(STALE_BLOCKER_WORD.lower(), lowered)
 
-    def test_checklist_license_blocker_is_resolved_but_release_stays_blocked(self):
+    def test_checklist_license_blocker_is_resolved_and_status_is_public(self):
         text = (REPO / "PUBLIC_RELEASE_CHECKLIST.md").read_text(encoding="utf-8")
         for line in text.splitlines():
             stripped = line.strip()
@@ -228,9 +239,10 @@ class TestDocsIdentifyMitTruthfully(unittest.TestCase):
         self.assertNotIn(STALE_BLOCKER_WORD.lower(), lowered)
         self.assertIn("mit", lowered)
         self.assertIn(OFFICIAL_URL, text)
-        # Release itself stays blocked: history is dirty until a reviewed
-        # clean-history export exists, and no remote may be created before.
-        self.assertIn("blocked", lowered)
+        # Post-flip: the source is public, the stale BLOCKED status must
+        # be gone, and the permanent dirty-history warning must stay.
+        self.assertNotIn("blocked", lowered)
+        self.assertIn("the source is public", flat(text))
         self.assertIn("never be pushed", lowered)
 
     def test_security_md_names_the_official_repo_and_private_reporting(self):
@@ -242,18 +254,41 @@ class TestDocsIdentifyMitTruthfully(unittest.TestCase):
             "SECURITY.md must not invent an email/contact address",
         )
 
-    def test_docs_do_not_claim_the_repo_is_public_or_published(self):
-        # The repository exists but is PRIVATE; nothing has been pushed.
-        # Docs must not claim any form of public availability.
+    def test_docs_say_public_but_never_claim_the_prerelease_exists(self):
+        # The repository IS public now; README and the checklist must say
+        # so. The v0.3.0-beta.1 GitHub prerelease/tag does NOT exist yet,
+        # so no doc may claim any release artifact is live before the tag
+        # workflow succeeds.
+        readme = flat((REPO / "README.md").read_text(encoding="utf-8"))
+        self.assertIn("the repository is public", readme)
+        checklist = flat(
+            (REPO / "PUBLIC_RELEASE_CHECKLIST.md").read_text(encoding="utf-8"))
+        self.assertIn("the source is public", checklist)
+        # ("once the ... prerelease exists" stays legitimate conditional
+        # wording; only present-tense availability claims are banned.)
         for name in RELEASE_DOCS:
             lowered = flat((REPO / name).read_text(encoding="utf-8"))
-            for claim in ("is now public", "already public", "now live",
-                          "has been published"):
-                self.assertNotIn(claim, lowered,
-                                 f"{name} must not claim the repo is live")
+            for claim in ("prerelease is live", "prerelease is available",
+                          "the prerelease exists", "has been published",
+                          "now live"):
+                self.assertNotIn(
+                    claim, lowered,
+                    f"{name} must not claim the prerelease is live")
+
+    def test_docs_do_not_claim_the_repo_is_private(self):
+        # Post-flip: any claim that the official repository is (still)
+        # private is stale.
+        for name in RELEASE_DOCS:
+            lowered = flat((REPO / name).read_text(encoding="utf-8"))
+            for needle in STALE_PRIVATE_NEEDLES:
+                self.assertNotIn(
+                    needle, lowered,
+                    f"{name} still claims the official repository is "
+                    "private",
+                )
 
     def test_docs_do_not_claim_the_repo_is_uncreated(self):
-        # The official repository was created (private); stale wording
+        # The official repository was created (now public); stale wording
         # claiming otherwise must be gone from every release doc.
         for name in RELEASE_DOCS:
             lowered = flat((REPO / name).read_text(encoding="utf-8"))
@@ -281,10 +316,11 @@ class TestDocsIdentifyMitTruthfully(unittest.TestCase):
     def test_security_reporting_is_github_native_and_not_claimed_enabled(self):
         text = (REPO / "SECURITY.md").read_text(encoding="utf-8")
         lowered = flat(text)
-        # The repository exists, so reporting must not be conditioned on a
-        # future publication — but private vulnerability reporting was NOT
-        # verified enabled, so SECURITY must not claim that it is, and must
-        # say what to do if the GitHub-native button is absent.
+        # Reporting is enabled and verified — that operational fact is
+        # recorded in PUBLIC_RELEASE_CHECKLIST.md. SECURITY.md itself
+        # stays purely descriptive (the Security-tab button plus what to
+        # do if it is ever absent), so its wording can never go stale, and
+        # it still must not be conditioned on a future publication.
         self.assertNotIn(STALE_FUTURE_PUBLICATION, lowered)
         self.assertNotIn("reporting is enabled", lowered)
         self.assertIn("report a vulnerability", lowered)
@@ -292,17 +328,18 @@ class TestDocsIdentifyMitTruthfully(unittest.TestCase):
         self.assertIn("public issue", lowered)
 
     def test_checklist_records_the_reviewed_clean_root_durably(self):
-        # 0.3.0b1 truth: the official private repository now holds exactly
-        # one reviewed clean root commit — the clean-history export blocker
-        # is resolved. Durable wording only (never "empty"/"commitless").
+        # Post-flip truth: the official (now public) repository holds
+        # exactly one reviewed clean root commit with only reviewed work
+        # on top — the clean-history export blocker is resolved. Durable
+        # wording only (never "empty"/"commitless").
         checked = [flat(item) for item in checklist_items()
                    if item.startswith("- [x]")]
         self.assertTrue(
-            any("official private repository" in item
+            any("official repository" in item
                 and "reviewed clean root commit" in item
                 for item in checked),
             "checklist must record, in durable wording, that the official "
-            "private repository holds the one reviewed clean root commit; "
+            "repository holds the one reviewed clean root commit; "
             f"checked items: {checked}",
         )
         self.assertTrue(
@@ -311,32 +348,51 @@ class TestDocsIdentifyMitTruthfully(unittest.TestCase):
             f"recorded as such; checked items: {checked}",
         )
 
-    def test_checklist_keeps_visibility_and_reporting_unchecked(self):
-        unchecked = [flat(item) for item in checklist_items()
+    def test_checklist_resolves_visibility_reporting_and_protection(self):
+        items = checklist_items()
+        unchecked = [flat(item) for item in items
                      if item.startswith("- [ ]")]
-        for phrase in ("visibility", "vulnerability reporting"):
+        checked = [flat(item) for item in items
+                   if item.startswith("- [x]")]
+        for phrase in ("visibility", "vulnerability reporting",
+                       "branch protection"):
             self.assertTrue(
-                any(phrase in item for item in unchecked),
-                f"an unchecked blocker must still cover {phrase!r}; "
-                f"unchecked items: {unchecked}",
+                any(phrase in item for item in checked),
+                f"a checked item must record the resolved {phrase!r} "
+                f"gate; checked items: {checked}",
             )
-        # The export/review blocker is resolved: no unchecked item may
-        # still claim the clean-history export is incomplete.
+            self.assertFalse(
+                [item for item in unchecked if phrase in item],
+                f"{phrase!r} is resolved post-flip and must not regress "
+                f"to an unchecked blocker; unchecked items: {unchecked}",
+            )
+        # The export/review blocker stays resolved too.
         self.assertFalse(
             [item for item in unchecked if "export" in item],
             f"the export blocker is resolved; unchecked items: {unchecked}",
         )
 
-    def test_checklist_orders_private_to_public_correctly(self):
+    def test_checklist_sole_unchecked_item_is_the_prerelease_tag(self):
+        unchecked = [flat(item) for item in checklist_items()
+                     if item.startswith("- [ ]")]
+        self.assertEqual(
+            len(unchecked), 1,
+            "exactly one operational action may remain (the v0.3.0-beta.1 "
+            f"prerelease tag); unchecked items: {unchecked}",
+        )
+        self.assertIn("v0.3.0-beta.1", unchecked[0])
+        self.assertIn("prerelease tag", unchecked[0])
+
+    def test_checklist_records_reporting_enabled_after_the_flip(self):
         # Private vulnerability reporting is a PUBLIC-repository setting:
-        # the checklist must sequence it AFTER the visibility flip and
-        # never claim it can be enabled while private.
+        # the checklist must record that it was enabled immediately AFTER
+        # the visibility flip and verified — never that it was switched on
+        # while the repository was private.
         text = flat((REPO / "PUBLIC_RELEASE_CHECKLIST.md").read_text("utf-8"))
         self.assertNotIn("while private, enable private vulnerability", text)
-        self.assertIn("after", text)
-        self.assertIn("public", text)
-        self.assertIn("immediately", text)
-        self.assertIn("verify", text)
+        self.assertIn("immediately after", text)
+        self.assertIn("public-repository setting", text)
+        self.assertIn("verified", text)
 
     def test_checklist_keeps_a_full_history_scan_gate(self):
         text = (REPO / "PUBLIC_RELEASE_CHECKLIST.md").read_text("utf-8")
@@ -511,17 +567,24 @@ class TestReadinessCheckerGuardsMitState(unittest.TestCase):
         self.doCleanups()
         self.assert_finding(findings, "SECURITY.md")
 
-    def test_checklist_losing_the_blocked_status_fails(self):
-        self.mutate("PUBLIC_RELEASE_CHECKLIST.md",
-                    lambda raw: raw.replace(b"BLOCKED", b"READY"))
+    def test_checklist_regressing_to_a_blocked_status_fails(self):
+        self.mutate("PUBLIC_RELEASE_CHECKLIST.md", lambda raw: raw +
+                    b"\n**Status: public release is " + b"BLOCKED.**\n")
         findings = self.scan()
         self.doCleanups()
         self.assert_finding(findings, "blocked")
 
-    def test_checklist_checking_off_the_visibility_blocker_fails(self):
+    def test_readme_regressing_to_a_blocked_release_claim_fails(self):
+        self.mutate("README.md", lambda raw: raw +
+                    b"\nPublic release remains " + b"blocked.\n")
+        findings = self.scan()
+        self.doCleanups()
+        self.assert_finding(findings, "README.md")
+
+    def test_checklist_unchecking_the_visibility_record_fails(self):
         self.mutate("PUBLIC_RELEASE_CHECKLIST.md", lambda raw: raw.replace(
-            b"- [ ] **Repository visibility",
-            b"- [x] **Repository visibility"))
+            b"- [x] **Repository visibility",
+            b"- [ ] **Repository visibility"))
         findings = self.scan()
         self.doCleanups()
         self.assert_finding(findings, "visibility")
@@ -533,13 +596,31 @@ class TestReadinessCheckerGuardsMitState(unittest.TestCase):
         self.doCleanups()
         self.assert_finding(findings, "full-history")
 
-    def test_checklist_checking_off_the_reporting_blocker_fails(self):
+    def test_checklist_unchecking_the_reporting_record_fails(self):
         self.mutate("PUBLIC_RELEASE_CHECKLIST.md", lambda raw: raw.replace(
-            b"- [ ] **Enable and verify private vulnerability reporting",
-            b"- [x] **Enable and verify private vulnerability reporting"))
+            b"- [x] **Private vulnerability reporting",
+            b"- [ ] **Private vulnerability reporting"))
         findings = self.scan()
         self.doCleanups()
         self.assert_finding(findings, "vulnerability reporting")
+
+    def test_checklist_checking_off_the_pending_tag_fails(self):
+        self.mutate("PUBLIC_RELEASE_CHECKLIST.md", lambda raw: raw.replace(
+            b"- [ ] **Push the `v0.3.0-beta.1` prerelease tag",
+            b"- [x] **Push the `v0.3.0-beta.1` prerelease tag"))
+        findings = self.scan()
+        self.doCleanups()
+        self.assert_finding(findings, "v0.3.0-beta.1")
+
+    def test_docs_claiming_the_repo_is_private_fails(self):
+        stale = ("\nNote: the official repository " +
+                 "is private.\n").encode()
+        for name in RELEASE_DOCS:
+            with self.subTest(doc=name):
+                self.mutate(name, lambda raw, s=stale: raw + s)
+                findings = self.scan()
+                self.doCleanups()
+                self.assert_finding(findings, name)
 
     def test_security_md_losing_the_official_url_fails(self):
         self.mutate("SECURITY.md",

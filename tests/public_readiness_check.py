@@ -32,18 +32,36 @@ Scope and rules:
   it) must never come back in ANY tracked file;
 - verifies README/PUBLIC_RELEASE_CHECKLIST.md/SECURITY.md identify MIT,
   the official repository URL, and GitHub private vulnerability reporting
-  truthfully. The official PRIVATE repository exists and holds exactly one
-  independently reviewed clean root commit, so stale wording claiming it
-  is uncreated fails, transient wording pinning a momentary state
-  (empty / commitless / zero-ref claims) fails, SECURITY must not
-  condition its reporting channel on a future publication, and the
-  checklist must keep: its BLOCKED status, the dirty-history warning (the
-  ORIGINAL pre-export working history must never be pushed publicly), the
-  checked record of the reviewed clean root commit, the named
-  full-history scan gate, and unchecked visibility and
-  vulnerability-reporting blockers (reporting is a public-repo setting,
-  enabled and verified immediately AFTER the flip);
-- verifies the README notices and the guardrail files exist.
+  truthfully. The official repository is PUBLIC, holds exactly the
+  independently reviewed clean history, and has private vulnerability
+  reporting enabled and verified, so stale wording claiming it is
+  uncreated or private fails, a stale BLOCKED release status fails,
+  transient wording pinning a momentary state (empty / commitless /
+  zero-ref claims) fails, SECURITY must not condition its reporting
+  channel on a future publication, and the checklist must keep: its
+  source-is-public status, the dirty-history warning (the ORIGINAL
+  pre-export working history must never be pushed publicly), the checked
+  records of the reviewed clean root commit, the visibility flip, the
+  reporting enablement, and branch protection, the named full-history
+  scan gate, and exactly one unchecked item — the pending v0.3.0-beta.1
+  prerelease tag, the sole remaining operational action;
+- verifies the README notices and the guardrail files exist;
+- verifies the beginner-first README contract: the plain-words
+  explanation (local Python wrapper for the Claude Code CLI — not a
+  model, not an Anthropic product), the preserved ``Session paused``
+  screenshot at docs/assets/fable-5-session-paused.jpg with its visible
+  message transcribed as indexable plain text, the no-bypass wording,
+  and working links to docs/QUICKSTART.md and docs/REFERENCE.md (both
+  must exist);
+- verifies the evidence-first README contract: explicit Why try it? /
+  Why trust it? / Who should try it / Current limits sections, backed
+  only by verified evidence (the deterministic gates plus the one real
+  Linux / Claude Code 2.1.208 smoke), honest audience and limits
+  wording, a link to the privacy-safe docs/VALIDATION.md record (which
+  must exist and carry the smoke evidence), no marketing superlatives,
+  and a beginner lifecycle of exactly one ``watch --follow`` that exits
+  at the terminal state (never repeated ``--once`` scans) in README and
+  Quickstart.
 
 Exit codes: 0 ready (current tree only — git HISTORY is explicitly not
 covered and must not be pushed publicly; see PUBLIC_RELEASE_CHECKLIST.md),
@@ -83,7 +101,7 @@ MIT_REQUIRED_PHRASES = (
 STALE_LICENSE_NEEDLE = "propri" + "etary"
 STALE_BLOCKER_WORD = "undec" + "ided"
 
-# The repository at OFFICIAL_REPO_URL exists (private); release docs
+# The repository at OFFICIAL_REPO_URL exists (public); release docs
 # claiming it is uncreated — or conditioning SECURITY's reporting channel
 # on a future publication — are stale. Composed so no tracked file
 # contains the phrases literally; docs wrap lines, so these needles are
@@ -94,6 +112,18 @@ STALE_UNCREATED_NEEDLES = (
     "not " + "created yet",
 )
 STALE_FUTURE_PUBLICATION_NEEDLE = "once the repository is " + "published"
+
+# The repository is PUBLIC since the visibility flip (recorded, with the
+# reporting and branch-protection gates, in PUBLIC_RELEASE_CHECKLIST.md).
+# Release docs regressing to the pre-flip private state are stale.
+# Composed so no tracked file contains the claims literally; matched
+# whitespace-normalized.
+STALE_PRIVATE_NEEDLES = (
+    "official private " + "repository",
+    "repository is " + "private",
+    "while the repository is " + "private",
+    "still " + "private",
+)
 
 # Transient truths must never be pinned in release docs: the moment the
 # reviewed clean-history root is pushed, any claim that the repository is
@@ -276,7 +306,13 @@ def _check_repo_claims(name: str, text: str, findings: list[str]) -> None:
         if needle in flattened:
             findings.append(
                 f"{name}: stale claim that the official repository is "
-                f"uncreated ({needle!r}) — it exists (private)"
+                f"uncreated ({needle!r}) — it exists (public)"
+            )
+    for needle in STALE_PRIVATE_NEEDLES:
+        if needle in flattened:
+            findings.append(
+                f"{name}: stale claim that the official repository is "
+                f"private ({needle!r}) — it is public"
             )
     for needle in TRANSIENT_EMPTY_NEEDLES:
         if needle in flattened:
@@ -289,9 +325,11 @@ def _check_repo_claims(name: str, text: str, findings: list[str]) -> None:
 
 def check_docs(findings: list[str]) -> None:
     """README/checklist/SECURITY must identify MIT and the official URL
-    truthfully, keep the dirty-history warning, the BLOCKED status, and the
-    unchecked export/review/visibility blockers, and never reintroduce the
-    resolved license blocker or the stale repository-is-uncreated claim."""
+    truthfully, keep the dirty-history warning and the source-is-public
+    status, record the resolved visibility/reporting/branch-protection
+    gates, keep the pending v0.3.0-beta.1 prerelease tag as the only
+    unchecked item, and never reintroduce the resolved license blocker,
+    a BLOCKED status, or a stale repository-is-uncreated/-private claim."""
     readme = REPO / "README.md"
     if readme.is_file():
         text = readme.read_text(encoding="utf-8")
@@ -303,6 +341,21 @@ def check_docs(findings: list[str]) -> None:
         if STALE_BLOCKER_WORD in text.lower():
             findings.append(
                 "README.md: reintroduces the resolved license blocker wording"
+            )
+        if "the repository is public" not in _flat(text):
+            findings.append(
+                "README.md: must state that the official repository is "
+                "public"
+            )
+        if "private vulnerability reporting enabled" not in _flat(text):
+            findings.append(
+                "README.md: must state that GitHub private vulnerability "
+                "reporting is enabled on the official repository"
+            )
+        if "blocked" in text.lower():
+            findings.append(
+                "README.md: stale claim that public release is blocked — "
+                "the source-level public-beta gates are complete"
             )
         _check_repo_claims("README.md", text, findings)
 
@@ -331,10 +384,16 @@ def check_docs(findings: list[str]) -> None:
                 "PUBLIC_RELEASE_CHECKLIST.md: the dirty-history warning "
                 "(existing history must never be pushed publicly) is gone"
             )
-        if "blocked" not in lowered:
+        if "blocked" in lowered:
             findings.append(
-                "PUBLIC_RELEASE_CHECKLIST.md: the BLOCKED release status "
-                "is gone"
+                "PUBLIC_RELEASE_CHECKLIST.md: stale BLOCKED release status "
+                "— the source is public; only the v0.3.0-beta.1 prerelease "
+                "tag remains"
+            )
+        if "the source is public" not in _flat(text):
+            findings.append(
+                "PUBLIC_RELEASE_CHECKLIST.md: the canonical post-flip "
+                "status ('the source is PUBLIC') is missing"
             )
         _check_repo_claims("PUBLIC_RELEASE_CHECKLIST.md", text, findings)
         if "full_history_readiness_check" not in text:
@@ -348,30 +407,41 @@ def check_docs(findings: list[str]) -> None:
                      if item.startswith("- [ ]")]
         checked = [_flat(item) for item in items
                    if item.startswith("- [x]")]
-        for phrase in ("visibility", "vulnerability reporting"):
-            if not any(phrase in item for item in unchecked):
+        # The visibility flip, the post-flip reporting enablement, and
+        # branch protection are RESOLVED: each must be recorded as a
+        # checked item, and none may regress to an unchecked blocker.
+        for phrase in ("visibility", "vulnerability reporting",
+                       "branch protection"):
+            if not any(phrase in item for item in checked):
                 findings.append(
-                    "PUBLIC_RELEASE_CHECKLIST.md: no unchecked blocker "
-                    f"mentions {phrase!r} — the visibility flip and the "
-                    "post-flip private-vulnerability-reporting enable/verify "
-                    "must stay explicitly incomplete"
+                    "PUBLIC_RELEASE_CHECKLIST.md: no checked item records "
+                    f"the resolved {phrase!r} gate — the flip and its "
+                    "post-flip settings are complete and must stay recorded"
                 )
-        # The clean-history export/review blocker is RESOLVED: the official
-        # private repository holds exactly one reviewed clean root commit.
-        # An unchecked export blocker would be stale; a missing checked
-        # record of the resolution would be untruthful.
-        if any("export" in item for item in unchecked):
+        for phrase in ("visibility", "vulnerability reporting", "export"):
+            if any(phrase in item for item in unchecked):
+                findings.append(
+                    "PUBLIC_RELEASE_CHECKLIST.md: stale unchecked "
+                    f"{phrase!r} blocker — that gate is resolved; a "
+                    "regression to the pre-flip state is untruthful"
+                )
+        # Exactly one operational action remains: pushing the canonical
+        # prerelease tag after this status PR merges and protected-main CI
+        # passes. (The len check short-circuits before unchecked[0].)
+        if not (len(unchecked) == 1
+                and "v0.3.0-beta.1" in unchecked[0]
+                and "prerelease tag" in unchecked[0]):
             findings.append(
-                "PUBLIC_RELEASE_CHECKLIST.md: stale unchecked export "
-                "blocker — the clean-history export is resolved (one "
-                "reviewed clean root commit)"
+                "PUBLIC_RELEASE_CHECKLIST.md: exactly one unchecked item "
+                "must remain — the pending v0.3.0-beta.1 prerelease tag "
+                "(the sole remaining operational action)"
             )
-        if not any("official private repository" in item
+        if not any("official repository" in item
                    and "reviewed clean root commit" in item
                    for item in checked):
             findings.append(
                 "PUBLIC_RELEASE_CHECKLIST.md: no checked item records that "
-                "the official private repository holds the one reviewed "
+                "the official repository holds the one reviewed "
                 "clean root commit"
             )
 
@@ -408,6 +478,151 @@ def check_notices(findings: list[str]) -> None:
                  ".github/workflows/ci.yml"):
         if not (REPO / path).is_file():
             findings.append(f"{path} missing")
+    check_beginner_readme(findings, text, plain)
+    check_evidence_readme(findings, text, plain)
+    check_lifecycle_docs(findings, text)
+    check_validation_record(findings)
+
+
+def check_beginner_readme(findings: list[str], text: str,
+                          plain: str) -> None:
+    """Beginner-first landing-page contract: plain-words explanation, the
+    preserved Session paused screenshot with an indexable transcription,
+    explicit no-bypass behavior, and links into docs/."""
+    flat = " ".join(plain.split())
+    for needle in ("local python wrapper", "not a model",
+                   "not an anthropic product"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: beginner explanation missing ({needle!r})")
+    screenshot = "docs/assets/fable-5-session-paused.jpg"
+    if screenshot not in text:
+        findings.append(
+            "README.md: the Session paused screenshot "
+            f"({screenshot}) is not referenced")
+    for needle in ("session paused",
+                   "fable 5's safeguards flagged this message",
+                   "1. switch to opus 4.8",
+                   "2. edit prompt and retry with fable 5"):
+        if needle not in flat:
+            findings.append(
+                "README.md: indexable Session paused transcription "
+                f"missing ({needle!r})")
+    for needle in ("does not continue a paused run",
+                   "does not switch models",
+                   "a real pause is recorded and the run stops"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: no-bypass behavior wording missing ({needle!r})")
+    for link in ("docs/QUICKSTART.md", "docs/REFERENCE.md"):
+        if link not in text:
+            findings.append(f"README.md: link to {link} missing")
+    for path in ("docs/QUICKSTART.md", "docs/REFERENCE.md", screenshot):
+        if not (REPO / path).is_file():
+            findings.append(f"{path} missing")
+
+
+def check_evidence_readme(findings: list[str], text: str,
+                          plain: str) -> None:
+    """Evidence-first README contract: explicit why-try / why-trust /
+    audience / limits sections backed only by verified evidence, a link
+    to the privacy-safe validation record, and no marketing claims.
+    Needles are short phrases, never snapshots or exact counts."""
+    flat = " ".join(plain.split())
+    for heading in ("## Why try it?", "## Why trust it?",
+                    "## Who should try it", "## Current limits"):
+        if heading not in text:
+            findings.append(
+                f"README.md: evidence section heading missing ({heading!r})")
+    # Why try it? — the practical gain, without promising pause avoidance.
+    for needle in ("repeatable", "pinned", "no automatic fallback",
+                   "exact-lane", "does not guarantee"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: why-try wording missing ({needle!r})")
+    # Why trust it? — only the verified evidence.
+    for needle in ("500+", "protected", "standard library",
+                   "every reachable", "offline", "commit shas",
+                   "--max-budget-usd 0.5", "smoke-test fixture",
+                   "$0.15400099999999997", "haiku", "claude code 2.1.208"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: verified-evidence wording missing ({needle!r})")
+    if "FABLE_BETA1_SMOKE_OK" not in text:
+        findings.append(
+            "README.md: the exact smoke marker FABLE_BETA1_SMOKE_OK missing")
+    if "PURE" not in text:
+        findings.append("README.md: the audited PURE verdict is missing")
+    # Audience: who it is for, who it is not for.
+    for needle in ("orchestrator", "hermes", "not a claude replacement",
+                   "one-off chat"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: audience wording missing ({needle!r})")
+    # Current limits: honest edges of the public beta.
+    for needle in ("public beta", "fleet scheduler", "same uid",
+                   "process command line", "manual"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: current-limits wording missing ({needle!r})")
+    if "docs/VALIDATION.md" not in text:
+        findings.append("README.md: link to docs/VALIDATION.md missing")
+    for banned in ("production-ready", "production ready"):
+        if banned in flat:
+            findings.append(
+                f"README.md: unverified marketing claim ({banned!r})")
+    if re.search(r"\bbest\b", plain):
+        findings.append("README.md: superlative 'best' is banned")
+
+
+def check_lifecycle_docs(findings: list[str], readme_text: str) -> None:
+    """Beginner lifecycle: exactly one ``watch --follow`` that exits at
+    the lane's terminal state — never repeated ``--once`` scans — in the
+    README and the Quickstart. The deep reference still documents every
+    watch mode and is out of scope here."""
+    docs = [("README.md", readme_text)]
+    quickstart = REPO / "docs" / "QUICKSTART.md"
+    if quickstart.is_file():
+        docs.append(("docs/QUICKSTART.md",
+                     quickstart.read_text(encoding="utf-8")))
+    for name, text in docs:
+        if "--follow" not in text:
+            findings.append(
+                f"{name}: the beginner watch lifecycle must use one "
+                "`watch --manifest ... --follow`")
+        if "--once" in text:
+            findings.append(
+                f"{name}: beginner docs must not teach repeated --once "
+                "scans — one --follow watcher exits at the terminal state")
+        if "terminal state" not in _flat(text):
+            findings.append(
+                f"{name}: must say the watcher exits at the terminal state")
+
+
+def check_validation_record(findings: list[str]) -> None:
+    """docs/VALIDATION.md: the compact, privacy-safe evidence record for
+    the one real smoke and the deterministic release gates — with the
+    smoke facts, the budget-fixture honesty, and explicit limitations."""
+    path = REPO / "docs" / "VALIDATION.md"
+    if not path.is_file():
+        findings.append("docs/VALIDATION.md missing")
+        return
+    text = path.read_text(encoding="utf-8")
+    flat = _flat(text)
+    for needle in ("0.3.0b1", "2.1.208", "FABLE_BETA1_SMOKE_OK", "PURE",
+                   "$0.15400099999999997", "--max-budget-usd 0.5"):
+        if needle not in text:
+            findings.append(
+                f"docs/VALIDATION.md: evidence field missing ({needle!r})")
+    for needle in ("limitations", "smoke-test fixture", "haiku", "stdin",
+                   "one smoke"):
+        if needle not in flat:
+            findings.append(
+                f"docs/VALIDATION.md: required wording missing ({needle!r})")
+    for banned in ("production-ready", "production ready"):
+        if banned in flat:
+            findings.append(
+                f"docs/VALIDATION.md: unverified claim ({banned!r})")
 
 
 def main() -> int:
