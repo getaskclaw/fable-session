@@ -146,6 +146,15 @@ class RunnerFixture(unittest.TestCase):
                 *extra, run_side_effect=side_effect or fake_tmux_run()
             )
 
+    @staticmethod
+    def split_wrapper(tmux_argv):
+        """(wrapper argv, claude argv) from one tmux new-session argv: the
+        wrapper follows tmux's `--`, the Claude command follows the
+        wrapper's own (last) `--` separator."""
+        wrapper_cmd = tmux_argv[8:]
+        sep = len(wrapper_cmd) - 1 - wrapper_cmd[::-1].index("--")
+        return wrapper_cmd, wrapper_cmd[sep + 1:]
+
 
 class TestAbsoluteRuntimePaths(RunnerFixture):
     """M1/M2 (Fable 5 max audit): every runtime path that crosses the
@@ -265,7 +274,7 @@ class TestAbsoluteRuntimePaths(RunnerFixture):
         self.assertEqual(manifest["command_redacted"][0],
                          str(self.base / "claude"))
         new_session = [c for c in calls if c[:2] == ["tmux", "new-session"]][0]
-        claude_cmd = new_session[8:][5:]
+        _, claude_cmd = self.split_wrapper(new_session)
         self.assertEqual(claude_cmd[0], str(self.base / "claude"))
 
     def test_find_claude_relative_explicit_resolves_against_cwd(self):
@@ -308,11 +317,10 @@ class TestAbsoluteRuntimePaths(RunnerFixture):
 
 class TestBuildCommand(unittest.TestCase):
     @staticmethod
-    def build(mode="append", permission_mode="acceptEdits",
-              brief="BRIEF", task="TASK"):
+    def build(mode="append", permission_mode="acceptEdits"):
         return build_command(
             Path("/bin/claude"), "claude-fable-5", "high", permission_mode,
-            mode, brief, task, "0000-sid",
+            mode, "0000-sid",
         )
 
     def test_append_mode_command(self):
@@ -322,7 +330,10 @@ class TestBuildCommand(unittest.TestCase):
             "--permission-mode", "acceptEdits", "--session-id", "0000-sid",
             "--settings", '{"switchModelsOnFlag": false}',
             "--output-format", "stream-json", "--verbose",
-            "--append-system-prompt", "BRIEF", "-p", "TASK",
+            # Payload-free by construction: the brief slot carries only the
+            # placeholder the capture wrapper substitutes, and `-p` has no
+            # inline prompt (the task arrives on stdin).
+            "--append-system-prompt", runner.BRIEF_PLACEHOLDER, "-p",
         ])
 
     def test_replace_mode_uses_system_prompt(self):
@@ -357,13 +368,25 @@ class TestBuildCommand(unittest.TestCase):
             self.assertEqual(cmd[idx + 1], mode)
 
     def test_redaction_replaces_payloads(self):
-        cmd = self.build(brief="BRIEF-BODY", task="TASK-BODY")
+        # The built command carries the placeholder, not the brief; the
+        # redaction renders it as the brief's hash/size token so manifests
+        # and logs describe the effective command without prompt text.
+        cmd = self.build()
         redacted = redact_command(cmd, "BRIEF-BODY", "TASK-BODY")
         joined = " ".join(redacted)
         self.assertNotIn("BRIEF-BODY", joined)
         self.assertNotIn("TASK-BODY", joined)
+        self.assertNotIn(runner.BRIEF_PLACEHOLDER, joined)
         self.assertIn("<brief sha256=", joined)
-        self.assertIn("<task sha256=", joined)
+        # Defense in depth: literal payloads are still redacted if a
+        # command ever carried them.
+        legacy = redact_command(
+            cmd + ["BRIEF-BODY", "TASK-BODY"], "BRIEF-BODY", "TASK-BODY"
+        )
+        legacy_joined = " ".join(legacy)
+        self.assertNotIn("BRIEF-BODY", legacy_joined)
+        self.assertNotIn("TASK-BODY", legacy_joined)
+        self.assertIn("<task sha256=", legacy_joined)
 
 
 class TestHelpers(unittest.TestCase):
@@ -588,16 +611,20 @@ class TestLaunch(RunnerFixture):
         ])
         # tmux now starts the capture wrapper; the exact Claude argv follows
         # its '--' separator (structure proven in TestStreamCapture).
-        wrapper_cmd = argv[8:]
+        wrapper_cmd, claude_cmd = self.split_wrapper(argv)
         self.assertEqual(wrapper_cmd[0], sys.executable)
         self.assertEqual(wrapper_cmd[2], "--dest")
-        self.assertEqual(wrapper_cmd[4], "--")
-        claude_cmd = wrapper_cmd[5:]
         self.assertEqual(claude_cmd[0], str(self.claude_bin))
         self.assertEqual(claude_cmd[1:5], ["--model", "claude-fable-5", "--effort", "high"])
-        brief = claude_cmd[claude_cmd.index("--append-system-prompt") + 1]
-        self.assertTrue(brief.startswith(PRODUCT))
-        self.assertEqual(claude_cmd[claude_cmd.index("-p") + 1], TASK_MD)
+        # Prompt payloads never ride the tmux command line: the brief slot
+        # carries the placeholder, the task arrives on stdin.
+        self.assertEqual(
+            claude_cmd[claude_cmd.index("--append-system-prompt") + 1],
+            runner.BRIEF_PLACEHOLDER,
+        )
+        self.assertEqual(claude_cmd[-1], "-p")
+        self.assertNotIn(TASK_MD, argv)
+        self.assertNotIn(PRODUCT, " ".join(argv))
         for flag in FORBIDDEN_FLAGS:
             self.assertNotIn(flag, claude_cmd)
 
@@ -653,6 +680,369 @@ class TestLaunch(RunnerFixture):
         self.assertIn("already exists", stderr.getvalue())
 
 
+class TestBudgetPassThrough(RunnerFixture):
+    """0.3.0b1: optional registry `max_budget_usd` becomes exactly one
+    `--max-budget-usd <canonical>` Claude argument, is printed in the
+    redacted summary, and lands as structural manifest metadata. Absent
+    budget: no flag, truthful null."""
+
+    def add_budget(self, raw="12.5"):
+        self.registry.write_text(
+            self.registry.read_text(encoding="utf-8")
+            + f"max_budget_usd = {raw}\n",
+            encoding="utf-8",
+        )
+
+    def test_build_command_emits_exactly_one_budget_flag(self):
+        cmd = build_command(
+            Path("/bin/claude"), "claude-fable-5", "high", "acceptEdits",
+            "append", "0000-sid", max_budget_usd="12.5",
+        )
+        self.assertEqual(cmd.count("--max-budget-usd"), 1)
+        self.assertEqual(cmd[cmd.index("--max-budget-usd") + 1], "12.5")
+
+    def test_build_command_without_budget_emits_no_flag(self):
+        cmd = build_command(
+            Path("/bin/claude"), "claude-fable-5", "high", "acceptEdits",
+            "append", "0000-sid",
+        )
+        self.assertNotIn("--max-budget-usd", cmd)
+
+    def test_dry_run_with_budget_flows_to_summary_command_and_manifest(self):
+        self.add_budget("12.5")
+        rc, out, _ = self.invoke()
+        self.assertEqual(rc, 0)
+        self.assertIn("max budget: 12.5 USD", out)
+        manifest, path = self.read_manifest()
+        self.assertEqual(manifest["max_budget_usd"], 12.5)
+        redacted = manifest["command_redacted"]
+        self.assertEqual(redacted.count("--max-budget-usd"), 1)
+        self.assertEqual(redacted[redacted.index("--max-budget-usd") + 1],
+                         "12.5")
+
+    def test_integer_budget_uses_canonical_integer_form(self):
+        self.add_budget("8")
+        rc, out, _ = self.invoke()
+        self.assertEqual(rc, 0)
+        self.assertIn("max budget: 8 USD", out)
+        manifest, _ = self.read_manifest()
+        self.assertEqual(manifest["max_budget_usd"], 8)
+        redacted = manifest["command_redacted"]
+        self.assertEqual(redacted[redacted.index("--max-budget-usd") + 1], "8")
+
+    def test_absent_budget_is_recorded_truthfully_and_emits_no_flag(self):
+        rc, out, _ = self.invoke()
+        self.assertEqual(rc, 0)
+        self.assertIn("max budget: none configured", out)
+        manifest, _ = self.read_manifest()
+        self.assertIn("max_budget_usd", manifest)
+        self.assertIsNone(manifest["max_budget_usd"])
+        self.assertNotIn("--max-budget-usd", manifest["command_redacted"])
+
+    def test_launch_command_carries_the_budget_flag_once(self):
+        self.add_budget("12.5")
+        rc, _, calls = self.invoke_launch("--launch", "--tmux", "ex-demo")
+        self.assertEqual(rc, 0)
+        new_session = [c for c in calls if c[:2] == ["tmux", "new-session"]][0]
+        self.assertEqual(new_session.count("--max-budget-usd"), 1)
+        self.assertEqual(
+            new_session[new_session.index("--max-budget-usd") + 1], "12.5"
+        )
+        manifest, _ = self.read_manifest()
+        self.assertEqual(manifest["max_budget_usd"], 12.5)
+
+    def test_invalid_budget_is_refused_before_any_command_exists(self):
+        self.add_budget("true")
+        with self.assertRaisesRegex(runner.ConfigError, "max_budget_usd"):
+            self.invoke()
+        runs = self.state_dir / "runs"
+        self.assertEqual(list(runs.glob("*")) if runs.exists() else [], [])
+
+
+class TestPayloadCommandLength(RunnerFixture):
+    """0.3.0b1 verified-defect repair: a 7,745-byte task plus an 8,072-byte
+    brief made `tmux new-session` fail with `command too long`. Prompt
+    payloads now travel in run-scoped 0600 payload files delivered by the
+    capture wrapper (brief via one placeholder substitution, task via
+    stdin); the tmux command line stays short and payload-free regardless
+    of task size."""
+
+    # Pad the task so the once-read task text is exactly 7,745 bytes and
+    # the rendered brief crosses 8,000 bytes — the reproduced failing
+    # launch (`tmux: command too long`).
+    GOAL_SENTENCE = (
+        "Add a CSV export endpoint for the station table without changing auth."
+    )
+
+    def write_large_fixtures(self):
+        profile = PROFILE_TOML.replace(
+            "max_brief_bytes = 2048", "max_brief_bytes = 16384"
+        ).replace(
+            'allowed_roots = ["backend", "tests"]',
+            'allowed_roots = ["backend", "tests", "docs", "examples", '
+            '"scripts", "assets", "integration", "deployment"]',
+        ).replace(
+            PRODUCT,
+            PRODUCT + " It also ships a long-form reporting pipeline and a "
+            "station telemetry ingest service used by the export endpoint.",
+        )
+        self.profile_path.write_text(profile, encoding="utf-8")
+        filler = "\n".join(
+            f"- boundary item {i:02d}: " + "x" * 118 for i in range(48)
+        )
+        task = TASK_MD.replace("- no new dependencies",
+                               "- no new dependencies\n" + filler)
+        pad = 7745 - len(task.encode("utf-8")) - 1
+        self.assertGreater(pad, 0)
+        # Goal padding lands in the task AND the rendered brief.
+        task = task.replace(
+            self.GOAL_SENTENCE, self.GOAL_SENTENCE + " " + "y" * pad
+        )
+        self.assertEqual(len(task.encode("utf-8")), 7745)
+        self.task_path.write_text(task, encoding="utf-8")
+        return task
+
+    def launch_argv(self, calls):
+        new_session = [c for c in calls if c[:2] == ["tmux", "new-session"]]
+        self.assertEqual(len(new_session), 1)
+        return new_session[0]
+
+    def test_regression_large_task_and_brief_keep_tmux_command_short(self):
+        task = self.write_large_fixtures()
+        rc, out, calls = self.invoke_launch("--launch", "--tmux", "ex-big")
+        self.assertEqual(rc, 0)
+        argv = self.launch_argv(calls)
+        total_bytes = sum(len(arg.encode("utf-8")) + 1 for arg in argv)
+        self.assertLess(
+            total_bytes, 4096,
+            f"tmux command is {total_bytes} bytes; the 16KB-payload launch "
+            "regression (`command too long`) is back",
+        )
+        joined = " ".join(argv)
+        self.assertNotIn("boundary item 12", joined)
+        self.assertNotIn(PRODUCT, joined)
+        # The brief really crossed the reproduced threshold.
+        manifest, _ = self.read_manifest()
+        self.assertGreater(manifest["brief_bytes"], 8000)
+        self.assertEqual(len(task.encode("utf-8")), 7745)
+
+    def test_payload_files_hold_the_exact_scanned_bytes_privately(self):
+        rc, _, _ = self.invoke_launch("--launch", "--tmux", "ex-demo")
+        self.assertEqual(rc, 0)
+        manifest, _ = self.read_manifest()
+        run_dir = self.state_dir / "runs" / manifest["run_id"]
+        task_payload = run_dir / "task.payload"
+        brief_payload = run_dir / "brief.payload"
+        self.assertEqual(manifest["task_payload_path"], str(task_payload))
+        self.assertEqual(manifest["brief_payload_path"], str(brief_payload))
+        self.assertEqual(task_payload.read_text(encoding="utf-8"), TASK_MD)
+        self.assertEqual(
+            runner.sha256_text(task_payload.read_text(encoding="utf-8")),
+            manifest["task_sha256"],
+        )
+        self.assertEqual(
+            runner.sha256_text(brief_payload.read_text(encoding="utf-8")),
+            manifest["brief_sha256"],
+        )
+        for payload in (task_payload, brief_payload):
+            self.assertEqual(
+                stat.S_IMODE(os.stat(payload).st_mode), 0o600, payload
+            )
+
+    def test_claude_argv_carries_placeholder_and_stdin_task_only(self):
+        rc, _, calls = self.invoke_launch("--launch", "--tmux", "ex-demo")
+        self.assertEqual(rc, 0)
+        argv = self.launch_argv(calls)
+        sep = argv.index("--")  # tmux's own separator
+        wrapper_cmd = argv[sep + 1:]
+        claude_sep = len(wrapper_cmd) - 1 - wrapper_cmd[::-1].index("--")
+        claude_cmd = wrapper_cmd[claude_sep + 1:]
+        self.assertEqual(claude_cmd[0], str(self.claude_bin))
+        # Brief: exactly one placeholder in the prompt-flag slot.
+        self.assertEqual(claude_cmd.count(runner.BRIEF_PLACEHOLDER), 1)
+        self.assertEqual(
+            claude_cmd[claude_cmd.index("--append-system-prompt") + 1],
+            runner.BRIEF_PLACEHOLDER,
+        )
+        # Task: `-p` print mode with NO inline prompt — stdin delivers it.
+        self.assertEqual(claude_cmd[-1], "-p")
+        self.assertNotIn(TASK_MD, claude_cmd)
+        # Wrapper options name the payloads and their recorded hashes.
+        manifest, _ = self.read_manifest()
+        opts = wrapper_cmd[:claude_sep]
+        for flag, value in (
+            ("--brief-payload", manifest["brief_payload_path"]),
+            ("--brief-sha256", manifest["brief_sha256"]),
+            ("--task-payload", manifest["task_payload_path"]),
+            ("--task-sha256", manifest["task_sha256"]),
+        ):
+            self.assertIn(flag, opts)
+            self.assertEqual(opts[opts.index(flag) + 1], value)
+
+    def test_payloads_exist_before_tmux_new_session(self):
+        seen = {}
+
+        def side(argv, **kwargs):
+            if argv[0] == "git":
+                return mock.Mock(returncode=0, stdout="feat/example\n", stderr="")
+            if argv[:2] == ["tmux", "has-session"]:
+                return mock.Mock(returncode=1, stdout="", stderr="")
+            if argv[:2] == ["tmux", "new-session"]:
+                run_dir = next((self.state_dir / "runs").iterdir())
+                seen["names"] = sorted(p.name for p in run_dir.iterdir())
+                seen["task"] = (run_dir / "task.payload").read_text("utf-8")
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            raise AssertionError(f"unexpected subprocess: {argv}")
+
+        rc, _, _ = self.invoke_launch("--launch", "--tmux", "ex-demo",
+                                      side_effect=side)
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            seen["names"], ["brief.payload", "manifest.json", "task.payload"]
+        )
+        self.assertEqual(seen["task"], TASK_MD)
+
+    def test_dry_run_leaves_no_payload_material(self):
+        rc, out, _ = self.invoke()
+        self.assertEqual(rc, 0)
+        manifest, path = self.read_manifest()
+        run_dir = path.parent
+        self.assertEqual([p.name for p in run_dir.iterdir()],
+                         ["manifest.json"],
+                         "a dry run must leave no payload files behind")
+        # The manifest still describes the future payload paths truthfully.
+        self.assertEqual(manifest["task_payload_path"],
+                         str(run_dir / "task.payload"))
+        self.assertEqual(manifest["brief_payload_path"],
+                         str(run_dir / "brief.payload"))
+
+    def test_payload_write_failure_fails_closed_before_tmux(self):
+        real_write = runner.state.ReservedRun.write_private_file
+        calls = []
+
+        def failing_payload(reservation, name, data):
+            raise runner.state.StateError("simulated payload write failure")
+
+        def recording(argv, **kwargs):
+            calls.append(list(argv))
+            return fake_tmux_run()(argv, **kwargs)
+
+        with mock.patch.object(runner.state.ReservedRun, "write_private_file",
+                               failing_payload), \
+                mock.patch.object(runner.shutil, "which",
+                                  return_value="/usr/bin/tmux"), \
+                mock.patch.object(runner.subprocess, "run",
+                                  side_effect=recording):
+            with self.assertRaises((RunnerError, runner.state.StateError)):
+                runner.run(self.argv("--launch", "--tmux", "ex-demo"),
+                           out=io.StringIO())
+        self.assertFalse([c for c in calls if c[:2] == ["tmux", "new-session"]],
+                         "tmux must not start without verified payloads")
+        manifest, _ = self.read_manifest()
+        self.assertIn(manifest["status"], ("pending", "failed"))
+        self.assertNotEqual(manifest["status"], "launched")
+
+
+class TestPayloadCreationTruthfulness(RunnerFixture):
+    """Follow-up hardening: the manifest states payload REALITY, not intent.
+    `payload_files_created` is False whenever the run-scoped 0600 payload
+    files were not (both) created — every dry run, and every launch record
+    written before or after a payload-write failure — and True only in
+    manifest writes made after BOTH payload files were securely created."""
+
+    def test_dry_run_manifest_records_payloads_not_created(self):
+        rc, _, _ = self.invoke()
+        self.assertEqual(rc, 0)
+        manifest, path = self.read_manifest()
+        self.assertIs(manifest["payload_files_created"], False)
+        self.assertEqual([p.name for p in path.parent.iterdir()],
+                         ["manifest.json"])
+
+    def test_dry_run_flag_stays_deterministic(self):
+        self.invoke()
+        first, _ = self.read_manifest()
+        self.invoke()
+        second, _ = self.read_manifest()
+        self.assertEqual(first, second)
+        self.assertIs(first["payload_files_created"], False)
+
+    def test_launched_manifest_records_payloads_created(self):
+        rc, _, _ = self.invoke_launch("--launch", "--tmux", "ex-demo")
+        self.assertEqual(rc, 0)
+        manifest, path = self.read_manifest()
+        self.assertEqual(manifest["status"], "launched")
+        self.assertIs(manifest["payload_files_created"], True)
+        self.assertTrue((path.parent / "brief.payload").is_file())
+        self.assertTrue((path.parent / "task.payload").is_file())
+
+    def test_pending_manifest_written_before_payloads_says_false(self):
+        seen = {}
+        real_write = runner.state.ReservedRun.write_private_file
+
+        def observing(reservation, name, data):
+            if "pending" not in seen:
+                seen["pending"], _ = self.read_manifest()
+            return real_write(reservation, name, data)
+
+        with mock.patch.object(runner.state.ReservedRun,
+                               "write_private_file", observing):
+            rc, _, _ = self.invoke_launch("--launch", "--tmux", "ex-demo")
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen["pending"]["status"], "pending")
+        self.assertIs(seen["pending"]["payload_files_created"], False)
+
+    def test_tmux_failure_after_payload_creation_records_true(self):
+        with self.assertRaisesRegex(RunnerError, "tmux new-session failed"):
+            self.invoke_launch("--launch", "--tmux", "ex-demo",
+                               side_effect=fake_tmux_run(new_session_rc=1))
+        manifest, path = self.read_manifest()
+        self.assertEqual(manifest["status"], "failed")
+        # Truthful: the payloads WERE created even though tmux failed.
+        self.assertIs(manifest["payload_files_created"], True)
+        self.assertTrue((path.parent / "brief.payload").is_file())
+        self.assertTrue((path.parent / "task.payload").is_file())
+
+    def test_payload_write_failure_keeps_flag_false(self):
+        def failing(reservation, name, data):
+            raise runner.state.StateError("simulated payload write failure")
+
+        with mock.patch.object(runner.state.ReservedRun,
+                               "write_private_file", failing), \
+                mock.patch.object(runner.shutil, "which",
+                                  return_value="/usr/bin/tmux"), \
+                mock.patch.object(runner.subprocess, "run",
+                                  side_effect=fake_tmux_run()):
+            with self.assertRaises((RunnerError, runner.state.StateError)):
+                runner.run(self.argv("--launch", "--tmux", "ex-demo"),
+                           out=io.StringIO())
+        manifest, _ = self.read_manifest()
+        self.assertIn(manifest["status"], ("pending", "failed"))
+        self.assertIs(manifest["payload_files_created"], False)
+
+    def test_partial_payload_failure_keeps_flag_false(self):
+        # One of two payload files written, the second fails: True would be
+        # a lie ("the payload files were created"), so the flag stays False.
+        real_write = runner.state.ReservedRun.write_private_file
+
+        def second_fails(reservation, name, data):
+            if name == runner.TASK_PAYLOAD_FILENAME:
+                raise runner.state.StateError("simulated task payload failure")
+            return real_write(reservation, name, data)
+
+        with mock.patch.object(runner.state.ReservedRun,
+                               "write_private_file", second_fails), \
+                mock.patch.object(runner.shutil, "which",
+                                  return_value="/usr/bin/tmux"), \
+                mock.patch.object(runner.subprocess, "run",
+                                  side_effect=fake_tmux_run()):
+            with self.assertRaises((RunnerError, runner.state.StateError)):
+                runner.run(self.argv("--launch", "--tmux", "ex-demo"),
+                           out=io.StringIO())
+        manifest, _ = self.read_manifest()
+        self.assertIn(manifest["status"], ("pending", "failed"))
+        self.assertIs(manifest["payload_files_created"], False)
+
+
 class TestReadOnceInputs(RunnerFixture):
     """Blocker 1: task/profile are read exactly once; the scanned bytes are
     the launched bytes. Reproduces the reviewed safe-first/secret-second
@@ -682,10 +1072,13 @@ class TestReadOnceInputs(RunnerFixture):
         self.assertEqual(rc, 0)
         self.assertEqual(reads, {"task": 1, "profile": 1})
         new_session = [c for c in calls if c[:2] == ["tmux", "new-session"]][0]
-        payload = new_session[new_session.index("-p") + 1]
-        self.assertEqual(payload, TASK_MD)
         self.assertNotIn("sk-" + "ant-injected", " ".join(new_session))
         manifest, _ = self.read_manifest()
+        # The launched bytes ARE the once-scanned bytes: the run-scoped task
+        # payload file (what Claude receives on stdin) holds exactly the
+        # first-read text, and the recorded hash matches it.
+        task_payload = Path(manifest["task_payload_path"])
+        self.assertEqual(task_payload.read_text(encoding="utf-8"), TASK_MD)
         self.assertEqual(manifest["task_sha256"], runner.sha256_text(TASK_MD))
         self.assertEqual(manifest["profile_sha256"], runner.sha256_text(PROFILE_TOML))
 
@@ -1403,7 +1796,10 @@ class TestPublishDurabilityUncertainty(RunnerFixture):
         self.assertEqual(list(old_run.iterdir()), [])
         manifest = json.loads((moved / "manifest.json").read_text("utf-8"))
         self.assertEqual(manifest["status"], "launched")
-        self.assertEqual([p.name for p in moved.iterdir()], ["manifest.json"])
+        self.assertEqual(
+            sorted(p.name for p in moved.iterdir()),
+            ["brief.payload", "manifest.json", "task.payload"],
+        )
         # The message reports the bound identity and labels the old path
         # as display-only, never as the manifest's current location.
         self.assertIn("bound run-directory inode", msg)
@@ -1540,7 +1936,7 @@ class TestStreamCapture(RunnerFixture):
     def test_command_includes_stream_flags_exactly_once(self):
         cmd = build_command(
             Path("/bin/claude"), "claude-fable-5", "high", "acceptEdits",
-            "append", "BRIEF", "TASK", "0000-sid",
+            "append", "0000-sid",
         )
         self.assertEqual(cmd.count("--output-format"), 1)
         self.assertEqual(cmd[cmd.index("--output-format") + 1], "stream-json")
@@ -1552,7 +1948,7 @@ class TestStreamCapture(RunnerFixture):
         rc, _, calls = self.invoke_launch("--launch", "--tmux", "ex-demo")
         self.assertEqual(rc, 0)
         argv = self.launch_tmux_argv(calls)
-        wrapper_cmd = argv[8:]
+        wrapper_cmd, claude_cmd = self.split_wrapper(argv)
         manifest, _ = self.read_manifest()
         wrapper_path = runner.capture_wrapper_path()
         self.assertTrue(wrapper_path.is_file(), wrapper_path)
@@ -1560,10 +1956,8 @@ class TestStreamCapture(RunnerFixture):
         self.assertEqual(wrapper_cmd[1], str(wrapper_path))
         self.assertEqual(wrapper_cmd[2], "--dest")
         self.assertEqual(wrapper_cmd[3], manifest["expected_transcript_path"])
-        self.assertEqual(wrapper_cmd[4], "--")
-        self.assertEqual(wrapper_cmd[5], str(self.claude_bin))
+        self.assertEqual(claude_cmd[0], str(self.claude_bin))
         # The Claude argv passes through exactly once with its stream flags.
-        claude_cmd = wrapper_cmd[5:]
         self.assertEqual(claude_cmd.count("--output-format"), 1)
         self.assertEqual(claude_cmd.count("--verbose"), 1)
         # Shell-free by construction: no shell binary, no `-c`, no pipeline
@@ -1616,8 +2010,13 @@ class TestStreamCapture(RunnerFixture):
         manifest, path = self.read_manifest()
         capture_redacted = manifest["capture_command_redacted"]
         joined = " ".join(capture_redacted)
+        # The brief slot is recorded as its hash/size token; the task is
+        # referenced only by its payload path and full sha256.
         self.assertIn("<brief sha256=", joined)
-        self.assertIn("<task sha256=", joined)
+        self.assertIn("--task-payload", capture_redacted)
+        self.assertIn(manifest["task_sha256"], capture_redacted)
+        self.assertIn("--brief-sha256", capture_redacted)
+        self.assertIn(manifest["brief_sha256"], capture_redacted)
         manifest_text = path.read_text(encoding="utf-8")
         for leak in (PRODUCT, "CSV export endpoint", "no new dependencies"):
             self.assertNotIn(leak, out)

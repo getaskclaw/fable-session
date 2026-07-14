@@ -49,11 +49,9 @@ EXPECTED_URLS = {
 }
 COPYRIGHT_LINE = "Copyright (c) 2026 AskClaw contributors"
 
+# 0.3.0b1: the three one-migration-release aliases are removed.
 EXPECTED_SCRIPTS = {
     "fable-session": "fable_session.cli:main",
-    "claude-context-run": "fable_session.runner:legacy_main",
-    "claude-context-audit-models": "fable_session.model_audit:legacy_main",
-    "claude-session-watchdog": "fable_session.watchdog:legacy_main",
 }
 
 # Composed: the resolved-blocker words must never appear literally in any
@@ -146,9 +144,22 @@ class TestLicenseFile(unittest.TestCase):
 
 
 class TestPyprojectMitMetadata(unittest.TestCase):
-    def test_license_metadata_is_mit(self):
-        # setuptools 68 (the pinned offline build) supports the table form.
-        self.assertEqual(pyproject()["project"]["license"], {"text": "MIT"})
+    def test_license_metadata_is_spdx_mit_with_license_files(self):
+        # 0.3.0b1 public packaging: current SPDX expression form (PEP 639)
+        # plus explicit license files; the build requirement is a
+        # PEP-639-capable setuptools.
+        project = pyproject()["project"]
+        self.assertEqual(project["license"], "MIT")
+        self.assertEqual(project["license-files"], ["LICENSE"])
+
+    def test_build_backend_supports_pep_639(self):
+        requires = pyproject()["build-system"]["requires"]
+        self.assertTrue(
+            any(req.startswith("setuptools>=") and
+                int(req.split(">=")[1].split(".")[0].split(",")[0]) >= 77
+                for req in requires),
+            f"PEP 639 metadata needs setuptools>=77; got {requires}",
+        )
 
     def test_no_stale_placeholder_wording(self):
         raw = (REPO / "pyproject.toml").read_text(encoding="utf-8").lower()
@@ -158,11 +169,44 @@ class TestPyprojectMitMetadata(unittest.TestCase):
     def test_official_project_urls_are_exact(self):
         self.assertEqual(pyproject()["project"].get("urls"), EXPECTED_URLS)
 
-    def test_version_and_console_scripts_unchanged(self):
+    def test_version_and_console_scripts_pinned(self):
         data = pyproject()["project"]
-        self.assertEqual(data["version"], "0.2.0")
+        self.assertEqual(data["version"], "0.3.0b1")
         self.assertEqual(data["scripts"], EXPECTED_SCRIPTS)
         self.assertNotIn("fs", data["scripts"])
+
+
+class TestPublicPackagingMetadata(unittest.TestCase):
+    """0.3.0b1 public-beta packaging: README as long description, honest
+    classifiers, and zero runtime dependencies."""
+
+    def test_readme_is_the_long_description(self):
+        self.assertEqual(pyproject()["project"]["readme"], "README.md")
+
+    def test_requires_python_and_no_runtime_dependencies(self):
+        project = pyproject()
+        self.assertEqual(project["project"]["requires-python"], ">=3.12")
+        self.assertEqual(project["project"].get("dependencies", []), [],
+                         "runtime dependencies must stay empty (stdlib only)")
+
+    def test_classifiers_are_useful_and_honest(self):
+        classifiers = pyproject()["project"]["classifiers"]
+        for expected in (
+            "Development Status :: 4 - Beta",
+            "Environment :: Console",
+            "Intended Audience :: Developers",
+            "Operating System :: POSIX :: Linux",
+            "Programming Language :: Python :: 3.12",
+            "Topic :: Software Development",
+        ):
+            self.assertIn(expected, classifiers)
+        # PEP 639: no License :: classifiers beside an SPDX expression, and
+        # no cross-platform claims beyond the tested combination.
+        self.assertFalse([c for c in classifiers if c.startswith("License ::")])
+        for banned in ("Operating System :: OS Independent",
+                       "Operating System :: Microsoft :: Windows",
+                       "Operating System :: MacOS"):
+            self.assertNotIn(banned, classifiers)
 
 
 class TestDocsIdentifyMitTruthfully(unittest.TestCase):
@@ -247,30 +291,58 @@ class TestDocsIdentifyMitTruthfully(unittest.TestCase):
         self.assertIn("security", lowered)
         self.assertIn("public issue", lowered)
 
-    def test_checklist_records_the_private_repo_existence_durably(self):
-        # Durable wording only: the checked item says the official private
-        # repository exists and is reserved for the independently reviewed
-        # clean-history root — never that it is empty or commitless.
+    def test_checklist_records_the_reviewed_clean_root_durably(self):
+        # 0.3.0b1 truth: the official private repository now holds exactly
+        # one reviewed clean root commit — the clean-history export blocker
+        # is resolved. Durable wording only (never "empty"/"commitless").
         checked = [flat(item) for item in checklist_items()
                    if item.startswith("- [x]")]
         self.assertTrue(
-            any("official private repository" in item and "exists" in item
-                and "reserved" in item and "clean-history root" in item
+            any("official private repository" in item
+                and "reviewed clean root commit" in item
                 for item in checked),
             "checklist must record, in durable wording, that the official "
-            "private repository exists and is reserved for the reviewed "
-            f"clean-history root; checked items: {checked}",
+            "private repository holds the one reviewed clean root commit; "
+            f"checked items: {checked}",
+        )
+        self.assertTrue(
+            any("export" in item for item in checked),
+            "the clean-history export blocker is resolved and must be "
+            f"recorded as such; checked items: {checked}",
         )
 
-    def test_checklist_keeps_export_review_and_visibility_unchecked(self):
+    def test_checklist_keeps_visibility_and_reporting_unchecked(self):
         unchecked = [flat(item) for item in checklist_items()
                      if item.startswith("- [ ]")]
-        for word in ("export", "review", "visibility"):
+        for phrase in ("visibility", "vulnerability reporting"):
             self.assertTrue(
-                any(word in item for item in unchecked),
-                f"an unchecked blocker must still cover {word!r}; "
+                any(phrase in item for item in unchecked),
+                f"an unchecked blocker must still cover {phrase!r}; "
                 f"unchecked items: {unchecked}",
             )
+        # The export/review blocker is resolved: no unchecked item may
+        # still claim the clean-history export is incomplete.
+        self.assertFalse(
+            [item for item in unchecked if "export" in item],
+            f"the export blocker is resolved; unchecked items: {unchecked}",
+        )
+
+    def test_checklist_orders_private_to_public_correctly(self):
+        # Private vulnerability reporting is a PUBLIC-repository setting:
+        # the checklist must sequence it AFTER the visibility flip and
+        # never claim it can be enabled while private.
+        text = flat((REPO / "PUBLIC_RELEASE_CHECKLIST.md").read_text("utf-8"))
+        self.assertNotIn("while private, enable private vulnerability", text)
+        self.assertIn("after", text)
+        self.assertIn("public", text)
+        self.assertIn("immediately", text)
+        self.assertIn("verify", text)
+
+    def test_checklist_keeps_a_full_history_scan_gate(self):
+        text = (REPO / "PUBLIC_RELEASE_CHECKLIST.md").read_text("utf-8")
+        self.assertIn("full_history_readiness_check", text,
+                      "the release gate must name the exact full-history "
+                      "scan for the exact release commit")
 
 
 class TestReadinessCheckerGuardsMitState(unittest.TestCase):
@@ -360,8 +432,8 @@ class TestReadinessCheckerGuardsMitState(unittest.TestCase):
     def test_pyproject_reverted_to_placeholder_fails(self):
         stale = STALE_PLACEHOLDER.encode()
         self.mutate("pyproject.toml",
-                    lambda raw: raw.replace(b'{ text = "MIT" }',
-                                            b'{ text = "' + stale + b'" }'))
+                    lambda raw: raw.replace(b'license = "MIT"',
+                                            b'license = "' + stale + b'"'))
         findings = self.scan()
         self.doCleanups()
         self.assert_finding(findings, "license")
@@ -454,13 +526,20 @@ class TestReadinessCheckerGuardsMitState(unittest.TestCase):
         self.doCleanups()
         self.assert_finding(findings, "visibility")
 
-    def test_checklist_checking_off_the_export_review_blocker_fails(self):
+    def test_checklist_losing_the_full_history_gate_fails(self):
         self.mutate("PUBLIC_RELEASE_CHECKLIST.md", lambda raw: raw.replace(
-            b"- [ ] **Final clean-history export",
-            b"- [x] **Final clean-history export"))
+            b"full_history_readiness_check", b"some_other_check"))
         findings = self.scan()
         self.doCleanups()
-        self.assert_finding(findings, "export")
+        self.assert_finding(findings, "full-history")
+
+    def test_checklist_checking_off_the_reporting_blocker_fails(self):
+        self.mutate("PUBLIC_RELEASE_CHECKLIST.md", lambda raw: raw.replace(
+            b"- [ ] **Enable and verify private vulnerability reporting",
+            b"- [x] **Enable and verify private vulnerability reporting"))
+        findings = self.scan()
+        self.doCleanups()
+        self.assert_finding(findings, "vulnerability reporting")
 
     def test_security_md_losing_the_official_url_fails(self):
         self.mutate("SECURITY.md",
@@ -469,15 +548,19 @@ class TestReadinessCheckerGuardsMitState(unittest.TestCase):
         self.doCleanups()
         self.assert_finding(findings, "SECURITY.md")
 
-    def test_checker_pass_output_keeps_the_dirty_history_warning(self):
+    def test_checker_pass_output_points_at_the_full_history_gate(self):
         # End-to-end on the clean disposable tree: exit 0 AND the PASS line
-        # still says history is not covered and must not be pushed publicly.
+        # states its tree-only scope, names the separate full-history gate,
+        # and keeps the warning that the ORIGINAL pre-export working
+        # history must not be pushed publicly.
         proc = subprocess.run(
             [sys.executable, str(self.repo / "tests" / "public_readiness_check.py")],
             cwd=self.repo, capture_output=True, text=True,
         )
         self.assertEqual(proc.returncode, 0,
                          f"checker failed on clean tree:\n{proc.stdout}\n{proc.stderr}")
+        self.assertIn("current tracked tree only", proc.stdout)
+        self.assertIn("full_history_readiness_check", proc.stdout)
         self.assertIn("must not be pushed publicly", proc.stdout)
 
 

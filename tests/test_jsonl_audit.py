@@ -95,6 +95,145 @@ class AuditFixture(unittest.TestCase):
         )
 
 
+GOOD_USAGE = {
+    FABLE: {
+        "inputTokens": 100,
+        "outputTokens": 350,
+        "cacheReadInputTokens": 50000,
+        "cacheCreationInputTokens": 12000,
+        "webSearchRequests": 2,
+        "costUSD": 1.25,
+        "contextWindow": 200000,
+    },
+    HAIKU: {
+        "inputTokens": 89,
+        "outputTokens": 43,
+        "cacheReadInputTokens": 3163,
+        "cacheCreationInputTokens": 1698,
+        "webSearchRequests": 0,
+        "costUSD": 0.5,
+        "contextWindow": 200000,
+    },
+}
+
+
+class TestUsageExtraction(AuditFixture):
+    """0.3.0b1 privacy-safe run usage: bounded aggregates from the single
+    terminal result's modelUsage — never prompt/result/tool text. Missing
+    optional usage is an explicit null; malformed usage is an explicit null
+    plus an integrity reason (it must never falsely prove purity)."""
+
+    def pure_lines(self, model_usage):
+        return [
+            assistant_line("msg_01", FABLE, text=f"done {SENTINEL}"),
+            result_line(model_usage=model_usage),
+        ]
+
+    def test_helper_model_usage_aggregates_across_models(self):
+        audit = self.audit(self.pure_lines(GOOD_USAGE))
+        self.assertEqual(audit["verdict"], jsonl.VERDICT_PURE)
+        self.assertEqual(
+            audit["usage"],
+            {
+                "input_tokens": 189,
+                "output_tokens": 393,
+                "cache_read_input_tokens": 53163,
+                "cache_creation_input_tokens": 13698,
+                "web_search_requests": 2,
+                "total_cost_usd": 1.75,
+            },
+        )
+
+    def test_usage_is_json_safe_and_carries_no_transcript_text(self):
+        audit = self.audit(self.pure_lines(GOOD_USAGE))
+        self.assertNotIn(SENTINEL, json.dumps(audit))
+
+    def test_missing_model_usage_is_an_explicit_null_not_zeroes(self):
+        audit = self.audit(self.pure_lines(None))
+        self.assertIsNone(audit["usage"])
+        self.assertEqual(audit["verdict"], jsonl.VERDICT_PURE)
+        self.assertNotIn("malformed_model_usage", audit["reason_codes"])
+
+    def test_repeated_message_chunks_do_not_disturb_usage(self):
+        lines = [
+            assistant_line("msg_01", FABLE, text=""),
+            assistant_line("msg_01", FABLE, text="done"),
+            result_line(model_usage=GOOD_USAGE),
+        ]
+        audit = self.audit(lines)
+        self.assertEqual(audit["verdict"], jsonl.VERDICT_PURE)
+        self.assertEqual(audit["usage"]["input_tokens"], 189)
+
+    def test_multiple_terminal_results_never_choose_a_usage(self):
+        lines = self.pure_lines(GOOD_USAGE) + [result_line(model_usage=GOOD_USAGE)]
+        audit = self.audit(lines)
+        self.assertIsNone(audit["usage"])
+        self.assertEqual(audit["verdict"], jsonl.VERDICT_UNKNOWN)
+        self.assertIn(jsonl.REASON_MULTIPLE_TERMINAL_RESULTS,
+                      audit["reason_codes"])
+
+    def assert_malformed(self, model_usage):
+        audit = self.audit(self.pure_lines(model_usage))
+        self.assertIsNone(audit["usage"], model_usage)
+        self.assertIn("malformed_model_usage", audit["reason_codes"])
+        self.assertEqual(
+            audit["verdict"], jsonl.VERDICT_UNKNOWN,
+            "corrupt optional usage must never falsely prove model purity",
+        )
+        self.assertFalse(audit["evidence_complete"])
+
+    def test_non_dict_model_usage_is_malformed(self):
+        self.assert_malformed(["not", "a", "dict"])
+
+    def test_non_dict_model_entry_is_malformed(self):
+        self.assert_malformed({FABLE: 12})
+
+    def test_string_numeric_field_is_malformed(self):
+        self.assert_malformed({FABLE: {"inputTokens": "100"}})
+
+    def test_boolean_numeric_field_is_malformed(self):
+        self.assert_malformed({FABLE: {"outputTokens": True}})
+
+    def test_negative_token_count_is_malformed(self):
+        self.assert_malformed({FABLE: {"cacheReadInputTokens": -1}})
+
+    def test_float_token_count_is_malformed(self):
+        self.assert_malformed({FABLE: {"inputTokens": 10.5}})
+
+    def test_negative_cost_is_malformed(self):
+        self.assert_malformed({FABLE: {"costUSD": -0.5}})
+
+    def test_non_finite_cost_is_malformed(self):
+        # Python's json module parses bare NaN/Infinity literals, so a
+        # transcript can genuinely carry them.
+        for literal in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(literal=literal):
+                lines = [
+                    assistant_line("msg_01", FABLE),
+                    result_line().replace(
+                        '"stop_reason"',
+                        f'"modelUsage": {{"{FABLE}": {{"costUSD": {literal}}}}}, '
+                        '"stop_reason"',
+                    ),
+                ]
+                audit = self.audit(lines)
+                self.assertIsNone(audit["usage"])
+                self.assertIn("malformed_model_usage", audit["reason_codes"])
+                self.assertEqual(audit["verdict"], jsonl.VERDICT_UNKNOWN)
+
+    def test_empty_model_usage_is_a_truthful_zero_aggregate(self):
+        audit = self.audit(self.pure_lines({}))
+        self.assertEqual(audit["verdict"], jsonl.VERDICT_PURE)
+        self.assertEqual(audit["usage"]["input_tokens"], 0)
+        self.assertEqual(audit["usage"]["total_cost_usd"], 0)
+
+    def test_missing_fields_within_an_entry_are_tolerated(self):
+        audit = self.audit(self.pure_lines({FABLE: {"inputTokens": 7}}))
+        self.assertEqual(audit["verdict"], jsonl.VERDICT_PURE)
+        self.assertEqual(audit["usage"]["input_tokens"], 7)
+        self.assertEqual(audit["usage"]["output_tokens"], 0)
+
+
 class TestPureAndCounting(AuditFixture):
     def test_pure_with_duplicate_chunks_counts_message_ids_once(self):
         # msg_01 streamed as two chunks (first without text) must count once;

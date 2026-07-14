@@ -424,5 +424,90 @@ class TestLoadProfile(ConfigFixture):
             self.load()
 
 
+class TestMaxBudgetUsd(ConfigFixture):
+    """Optional `max_budget_usd`: a finite positive TOML number with a safe
+    canonical decimal form, validated before any command is built. Existing
+    0.2 registries without the key must remain valid."""
+
+    def add_budget_raw(self, raw_toml_value):
+        self.registry.write_text(
+            self.registry.read_text(encoding="utf-8")
+            + f"max_budget_usd = {raw_toml_value}\n",
+            encoding="utf-8",
+        )
+
+    def test_absent_budget_stays_valid_and_records_none(self):
+        # 0.2 registry without the key: still resolves, budget is None.
+        project = self.resolve()
+        self.assertIsNone(project.max_budget_usd)
+
+    def test_positive_float_budget_is_accepted_with_canonical_form(self):
+        from fable_session.config import format_budget_usd
+
+        self.add_budget_raw("12.5")
+        project = self.resolve()
+        self.assertEqual(project.max_budget_usd, 12.5)
+        self.assertEqual(format_budget_usd(project.max_budget_usd), "12.5")
+
+    def test_positive_integer_budget_is_accepted_with_canonical_form(self):
+        from fable_session.config import format_budget_usd
+
+        self.add_budget_raw("8")
+        project = self.resolve()
+        self.assertEqual(project.max_budget_usd, 8)
+        self.assertEqual(format_budget_usd(project.max_budget_usd), "8")
+
+    def test_booleans_are_rejected(self):
+        for raw in ("true", "false"):
+            with self.subTest(raw=raw):
+                self.setUp()
+                self.add_budget_raw(raw)
+                with self.assertRaisesRegex(ConfigError, "max_budget_usd"):
+                    self.resolve()
+
+    def test_zero_and_negative_budgets_are_rejected(self):
+        for raw in ("0", "0.0", "-1", "-0.5", "-0.0"):
+            with self.subTest(raw=raw):
+                self.setUp()
+                self.add_budget_raw(raw)
+                with self.assertRaisesRegex(ConfigError, "max_budget_usd"):
+                    self.resolve()
+
+    def test_nan_and_infinities_are_rejected(self):
+        for raw in ("nan", "inf", "-inf", "+inf"):
+            with self.subTest(raw=raw):
+                self.setUp()
+                self.add_budget_raw(raw)
+                with self.assertRaisesRegex(ConfigError, "max_budget_usd"):
+                    self.resolve()
+
+    def test_string_and_list_budgets_are_rejected(self):
+        for raw in ('"12.5"', "[12.5]", '{ usd = 12.5 }'):
+            with self.subTest(raw=raw):
+                self.setUp()
+                self.add_budget_raw(raw)
+                with self.assertRaisesRegex(ConfigError, "max_budget_usd"):
+                    self.resolve()
+
+    def test_unsafe_exponent_representations_are_rejected(self):
+        # Values whose only round-trip form is scientific notation could
+        # smuggle an argv shape no one reviewed; they are refused at parse
+        # time, before command construction.
+        for raw in ("1e-7", "1e300", "9e99"):
+            with self.subTest(raw=raw):
+                self.setUp()
+                self.add_budget_raw(raw)
+                with self.assertRaisesRegex(ConfigError, "max_budget_usd"):
+                    self.resolve()
+
+    def test_format_budget_usd_rejects_invalid_values_directly(self):
+        from fable_session.config import format_budget_usd
+
+        for bad in (True, False, 0, -3, float("nan"), float("inf"), "5", None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ConfigError):
+                    format_budget_usd(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

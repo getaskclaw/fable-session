@@ -1180,5 +1180,52 @@ class TestBoundIdentityReporting(StateFixture):
         self.assertEqual(sorted(os.listdir("/proc/self/fd")), before_fds)
 
 
+class TestWritePrivateFile(StateFixture):
+    """0.3.0b1 payload mechanism: run-scoped private files are created
+    exclusively (0600, O_NOFOLLOW) through the held reservation FD."""
+
+    def test_writes_exact_bytes_with_0600_exclusively(self):
+        res = self.reserve("run-payload")
+        data = "task text — exact bytes ✓\n".encode("utf-8")
+        path = res.write_private_file("task.payload", data)
+        self.assertEqual(path, res.path / "task.payload")
+        self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        # Exclusive: a second write to the same name fails closed and the
+        # original bytes survive.
+        with self.assertRaises(StateError):
+            res.write_private_file("task.payload", b"other")
+        self.assertEqual(path.read_bytes(), data)
+
+    def test_rejects_unsafe_names(self):
+        res = self.reserve("run-names")
+        for bad in ("../escape", "a/b", "", ".", "..", "task\x00x", "task\n"):
+            with self.subTest(name=bad):
+                with self.assertRaises(StateError):
+                    res.write_private_file(bad, b"x")
+
+    def test_requires_the_held_reservation_fd(self):
+        res = self.reserve("run-closed")
+        res.close()
+        with self.assertRaises(StateError):
+            res.write_private_file("task.payload", b"x")
+
+    def test_never_follows_a_planted_symlink(self):
+        res = self.reserve("run-symlink")
+        victim = self.outside / "victim"
+        victim.write_text("victim\n", encoding="utf-8")
+        (res.path / "task.payload").symlink_to(victim)
+        with self.assertRaises(StateError):
+            res.write_private_file("task.payload", b"attack")
+        self.assertEqual(victim.read_text(encoding="utf-8"), "victim\n")
+
+    def test_leaks_no_fd(self):
+        before = sorted(os.listdir("/proc/self/fd"))
+        res = reserve_run("run-fd", state_dir=self.state_dir)
+        res.write_private_file("brief.payload", b"brief\n")
+        res.close()
+        self.assertEqual(sorted(os.listdir("/proc/self/fd")), before)
+
+
 if __name__ == "__main__":
     unittest.main()

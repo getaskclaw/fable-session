@@ -54,6 +54,48 @@ One console command, three subcommands:
 
 Runtime dependencies: Python 3.12 standard library only.
 
+## Install
+
+Prerequisites:
+
+- **Python 3.12+** (stdlib only — the package has zero runtime
+  dependencies);
+- **tmux** (launched sessions run inside a new tmux session);
+- **Claude Code CLI** installed and authenticated separately (this tool
+  never ships, wraps, or configures it).
+
+The tested real-host combination is **Linux with Claude Code 2.1.208**;
+other platforms and CLI versions are not verified and no broader claim is
+made.
+
+> **Pre-PyPI beta — read before installing.** fable-session 0.3.0b1 is
+> **not published on PyPI** and the name is not yet owned there, so do
+> NOT run an unqualified index install (nothing qualifies today, and a
+> same-named package appearing later would be someone else's). Until
+> package-index publication (a later, separate decision), install only
+> from the tag-pinned GitHub source below or a GitHub release artifact —
+> and these commands work **only after** the public `v0.3.0-beta.1`
+> tag exists in the official repository. Before then, build from a checkout
+> (see Development).
+
+Install into an isolated environment from the tag-pinned source:
+
+```bash
+# pipx (tag-pinned GitHub source)
+pipx install "git+https://github.com/getaskclaw/fable-session@v0.3.0-beta.1"
+
+# uv (tag-pinned GitHub source)
+uv tool install "fable-session @ git+https://github.com/getaskclaw/fable-session@v0.3.0-beta.1"
+
+# plain pip, isolated venv (tag-pinned GitHub source)
+python3.12 -m venv ~/.venvs/fable-session
+~/.venvs/fable-session/bin/pip install "fable-session @ git+https://github.com/getaskclaw/fable-session@v0.3.0-beta.1"
+```
+
+Alternatively, once the `v0.3.0-beta.1` GitHub prerelease exists, download
+its attested wheel plus `SHA256SUMS`, verify the checksum, and install the
+wheel file directly.
+
 ### Dry run (default — starts nothing)
 
 ```bash
@@ -100,9 +142,25 @@ fable-session run --project example-api --task /absolute/path/task.md \
 - `fallback = "stop"` is enforced, not just documented: every command
   carries `--settings '{"switchModelsOnFlag": false}'`, so the pinned model
   either serves or the session stops — it never switches silently.
-- Only the verified inline flags `--append-system-prompt` (profile
+- Only the verified prompt flags `--append-system-prompt` (profile
   `context_mode = "append"`) and `--system-prompt` (`"replace"`) are used;
-  no file-based prompt flags.
+  no file-based prompt flags. Since 0.3.0b1 the prompt **payloads** never
+  ride the tmux command line: the runner writes the brief and task as
+  run-scoped mode-0600 payload files (`brief.payload`, `task.payload`
+  inside the run directory) from its single scanned read, and the capture
+  wrapper — after verifying each payload's sha256 against the hash
+  recorded in the manifest — substitutes the brief for a single
+  placeholder token in the Claude argv and feeds the task to Claude on
+  stdin (`-p` with no inline prompt). This also repairs the verified
+  launch defect where a 7,745-byte task plus an 8,072-byte brief failed
+  with tmux's `command too long`: the tmux command stays short no matter
+  how large the (bounded) payloads are.
+- If configured, the registry's `max_budget_usd` is passed as exactly one
+  `--max-budget-usd` argument, shown in the launch summary, and recorded
+  in the manifest; with no budget configured, no budget flag is emitted
+  and the manifest records `max_budget_usd: null`. The Claude CLI's own
+  budget enforcement is the mechanism — fable-session never kills or
+  stops a session itself.
 - **Terminal evidence is captured, not inferred.** Claude runs with
   `--output-format stream-json --verbose` under a shell-free capture
   wrapper (`capture.py`, executed by absolute path — no `bash -c`, no
@@ -210,6 +268,17 @@ What it reports:
 - **fallback/refusal events** — structured system events such as subtype
   `model_refusal_fallback`, with any serving model they identify;
 - **result metadata** — safe fields only (subtype, `is_error`, stop reason);
+- **usage (0.3.0b1)** — a privacy-safe aggregate of the single terminal
+  result's `modelUsage` across all models: `input_tokens`,
+  `output_tokens`, `cache_read_input_tokens`,
+  `cache_creation_input_tokens`, `web_search_requests`, and
+  `total_cost_usd` — bounded numbers only, never prompt, result, or tool
+  text. When `modelUsage` is missing, or there is no single trustworthy
+  terminal result, `usage` is an explicit `null` (text output says
+  `usage: unavailable`) — zeroes are never invented. A structurally
+  malformed `modelUsage` (wrong types, negative or non-finite numbers)
+  additionally sets the reason code `malformed_model_usage` and forfeits
+  PURE: corrupt optional usage never falsely proves model purity;
 - **terminal-result completeness** — a completed transcript carries exactly
   one top-level `type="result"` event with `subtype: "success"` and boolean
   `is_error: false`. A missing result (interrupted stream), more than one
@@ -293,9 +362,13 @@ empty.
   JSON line, non-object line, conflicting session-id fields) before any
   terminal result; diagnostic, not terminal;
 - `completed` — exactly one successful terminal result (`subtype:
-  "success"`, boolean `is_error: false`); **terminal**;
+  "success"`, boolean `is_error: false`); **terminal**. When the result
+  carries a structurally valid `modelUsage`, the event includes the same
+  bounded `usage` aggregate as the audit (tokens, web-search requests,
+  `total_cost_usd`) — and makes no usage claim otherwise;
 - `completed_error` — exactly one unsuccessful (or ambiguous-fields)
-  terminal result; **terminal**;
+  terminal result; **terminal**; carries the bounded `usage` aggregate
+  under the same rule;
 - `completed_ambiguous` — more than one terminal result, or a terminal
   result on malformed evidence (integrity failures win over a tempting
   completion verdict, exactly as in the audit); **terminal**;
@@ -354,6 +427,12 @@ effort = "high"
 fallback = "stop"
 permission_mode = "auto"
 tmux_prefix = "api-"
+# Optional (0.3.0b1): enforceable per-session budget, passed to Claude as
+# exactly one `--max-budget-usd 12.5`. Must be a finite positive TOML
+# number with a plain-decimal form; booleans, zero, negatives, NaN,
+# infinities, strings, and exponent-only representations are rejected
+# before any command is built. Omit the key for no budget flag at all.
+max_budget_usd = 12.5
 ```
 
 `permission_mode` is required and allowlisted (`acceptEdits`, `auto`,
@@ -420,13 +499,24 @@ the expected Claude Code JSONL transcript path
 (`~/.claude/projects/<munged-repo>/<session-id>.jsonl`; the session id is
 passed to Claude via `--session-id`).
 
-Known limitation: the brief and task text are passed inline on the Claude
-command line (`--append-system-prompt` / `-p`), so they are visible to
-same-host process inspection (e.g. `ps`, `/proc/<pid>/cmdline`) for the
-lifetime of the process. Do not put anything in a task file that other
-users of the same host must not see; secret-shaped content is rejected
-before launch. Moving the task payload to stdin is deliberately deferred —
-the MVP depends only on the verified inline flags.
+Prompt payload handling (0.3.0b1): the tmux command line never carries
+prompt text — the brief and task travel as run-scoped mode-0600 payload
+files (`brief.payload`, `task.payload` in the run directory), written from
+the single scanned read and verified by sha256 before delivery. The task
+reaches Claude on **stdin** and appears on no process command line at all.
+The **brief** is substituted into the Claude argv at exec time, so it
+**remains visible to same-host process inspection** (e.g. `ps`,
+`/proc/<pid>/cmdline`) of the Claude process for its lifetime, and the
+payload files themselves are readable by the same UID. Do not put anything
+in a task file that other users of the same host must not see;
+secret-shaped content is rejected before launch. A dry run writes only the
+manifest — it leaves no payload material behind, and its manifest records
+`payload_files_created: false` (payload paths are descriptive only). A
+launch manifest carries `payload_files_created: true` only in records
+written after **both** run-scoped payload files were actually created;
+records written before that point (the `pending` record, or a `failed`
+record after a payload-write failure) truthfully say `false`. Manifests
+from earlier releases lack the key and stay fully readable.
 
 ## Migrating from claude-context-tools 0.1.x
 
@@ -464,13 +554,15 @@ the old config/state directories, a rollback finds them exactly as 0.1.x
 left them; delete `~/.config/fable-session/` and
 `~/.local/state/fable-session/` if you want no trace of the trial.
 
-The three old console names remain installed for exactly one migration
-release as **deprecated compatibility aliases** (`claude-context-run`,
-`claude-context-audit-models`, `claude-session-watchdog`). They delegate to
-the renamed implementation, keep their old flags, help, and exit codes, and
-will be removed in the release after 0.2.0. All new documentation and
-examples use only `fable-session`. There is deliberately no short alias —
-nothing named `fs` is ever installed.
+The three old console names (`claude-context-run`,
+`claude-context-audit-models`, `claude-session-watchdog`) were kept for
+exactly one migration release (0.2.x) as deprecated compatibility aliases
+and are **removed in 0.3.0b1**: they are no longer installed and no longer
+exist as entry points. Use `fable-session run|audit|watch`. Reading old
+manifests is unaffected — `fable-session audit --manifest` and
+`fable-session watch --manifest` still accept 0.1.x manifests when pointed
+at them explicitly. There is deliberately no short alias — nothing named
+`fs` is ever installed.
 
 ## Development
 
@@ -496,22 +588,64 @@ commands, and one sanitized dry-run from outside the checkout:
 python3 tests/offline_install_smoke.py
 ```
 
+In restricted CI environments the smoke accepts an explicitly pre-seeded
+wheelhouse for its offline build backend: point `FABLE_SESSION_WHEELHOUSE`
+at a directory containing a `setuptools>=77` wheel downloaded in an
+earlier, clearly network-allowed step; the install phase itself still runs
+with `--no-index --no-build-isolation --no-deps`.
+
 The public-readiness check scans the tracked tree (naming, notices, no
-internal identifiers, no credential-shaped literals) and runs locally and
-in CI:
+internal identifiers, no credential-shaped literals), and its full-history
+sibling applies the same policy to every tracked blob of every commit
+reachable from HEAD; both run locally and in CI:
 
 ```bash
 python3 tests/public_readiness_check.py
+python3 tests/full_history_readiness_check.py
 ```
+
+## Release notes
+
+**0.3.0b1** (public beta 1; the matching GitHub prerelease tag is
+`v0.3.0-beta.1`):
+
+- optional registry key `max_budget_usd`: an enforceable Claude budget
+  passed as exactly one `--max-budget-usd` argument, printed in the
+  summary and recorded as structural manifest metadata;
+- command-length/privacy repair: prompt payloads moved off the tmux
+  command line into hash-verified run-scoped 0600 payload files (brief via
+  placeholder substitution, task via stdin), fixing the `command too long`
+  launch failure for large task/brief pairs;
+- privacy-safe usage reporting: bounded `modelUsage` aggregates (tokens,
+  web-search requests, `total_cost_usd`) in `audit --format json`, audit
+  text output, and terminal `watch` events — explicit `null` instead of
+  invented zeroes, and malformed usage never falsely proves purity;
+- the three deprecated 0.1 console aliases are removed after their one
+  migration release;
+- public packaging metadata (SPDX MIT, README long description, honest
+  classifiers), pinned CI actions, a full-history readiness scan, and a
+  tag-triggered attested prerelease workflow.
+
+## Contributing
+
+Small, focused contributions are welcome once the repository is public:
+open an issue or PR at the official repository. Keep changes test-first
+(`python3 -m unittest discover -s tests`), offline, stdlib-only, and
+within the documented guarantees — anything that weakens the no-fallback,
+permission, secret-scanning, or evidence-integrity contracts (or tries to
+bypass safeguards) will not be accepted. Security reports: `SECURITY.md`,
+never a public issue.
 
 ## Status and license
 
 fable-session is licensed under the **MIT License** — see [LICENSE](LICENSE);
 package metadata says the same. The official home for this project is
-`https://github.com/getaskclaw/fable-session`. Public release remains
-blocked until the remaining items in `PUBLIC_RELEASE_CHECKLIST.md` are
-complete — in particular, the existing git history must never be pushed
-publicly as-is. Security reports: see `SECURITY.md`.
+`https://github.com/getaskclaw/fable-session` (private while the release
+checklist is completed; it holds the independently reviewed clean root
+commit). Public release remains blocked until the remaining items in
+`PUBLIC_RELEASE_CHECKLIST.md` are complete; the ORIGINAL pre-export
+working history must never be pushed publicly. Security reports: see
+`SECURITY.md`.
 
 ## Out of scope
 

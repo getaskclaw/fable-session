@@ -10,18 +10,22 @@ What it proves, using only disposable paths under /tmp and no network:
 
 - ``python3 -m venv`` plus ``pip install --no-build-isolation --no-deps
   --no-index`` installs the project into a disposable venv. The build
-  backend (setuptools) is seeded offline from wheels already on the host
-  (distro /usr/share/python-wheels or a CPython ensurepip bundle) — never
-  from an index. Setuptools >= 70.1 builds wheels natively; older
-  setuptools additionally needs a host ``wheel`` wheel. No uv, no uv.lock.
+  backend (setuptools >= 77, required for the PEP 639 SPDX license
+  metadata) is seeded offline — with highest precedence from an explicitly
+  pre-seeded wheelhouse named by ``FABLE_SESSION_WHEELHOUSE`` (prepared in
+  an earlier, clearly network-allowed CI step), otherwise from wheels
+  already on the host (distro /usr/share/python-wheels or an ensurepip
+  bundle) — never from an index during the install phase. No uv, no
+  uv.lock.
 - The installed package contains ``templates/bounded-worker.md`` as
   importable resource data, byte-identical to the source copy.
 - The installed canonical ``fable-session`` command answers ``--help``
   (listing run, audit, and watch) and each subcommand answers ``--help``
-  from a working directory outside the checkout; the three deprecated
+  from a working directory outside the checkout; the three deprecated 0.1
   compatibility aliases (``claude-context-run``,
-  ``claude-context-audit-models``, ``claude-session-watchdog``) still
-  answer ``--help`` under their old names; no ``fs`` command is installed.
+  ``claude-context-audit-models``, ``claude-session-watchdog``) are GONE —
+  removed in 0.3.0b1 after their one migration release — and no ``fs``
+  command is installed.
 - The installed runner performs one real dry-run against fully temporary
   sanitized fixtures: exit 0, a truthful ``status: dry-run`` manifest,
   model fallback disabled, no tmux session or Claude process started, and
@@ -67,23 +71,47 @@ def _find_host_wheels(name: str) -> list[str]:
     return sorted(set(found), key=_wheel_version)
 
 
-def backend_seed_wheels() -> list[str]:
-    """Pick host wheels that give the venv a wheel-capable setuptools.
+# Explicit pre-seeded wheelhouse (CI): a directory containing a
+# setuptools>=77 wheel, prepared by an earlier step that IS allowed to use
+# the network. The smoke's own install phase never touches an index.
+WHEELHOUSE_ENV = "FABLE_SESSION_WHEELHOUSE"
 
-    setuptools >= 70.1 has a native bdist_wheel; anything older also needs
-    the separate ``wheel`` distribution.
+# PEP 639 (SPDX `license = "MIT"` + `license-files`) needs setuptools>=77.
+_MIN_BACKEND = (77,)
+
+
+def backend_seed_wheels() -> list[str]:
+    """Pick one PEP-639-capable setuptools wheel for the offline venv.
+
+    Precedence: the explicitly pre-seeded ``FABLE_SESSION_WHEELHOUSE``
+    directory, then wheels already on the host. There is no silent online
+    fallback: with nothing suitable available offline, the smoke fails
+    with instructions instead of touching an index.
     """
+    wheelhouse = os.environ.get(WHEELHOUSE_ENV)
+    if wheelhouse:
+        candidates = sorted(
+            glob.glob(os.path.join(wheelhouse, "setuptools-*.whl")),
+            key=_wheel_version,
+        )
+        modern = [w for w in candidates if _wheel_version(w) >= _MIN_BACKEND]
+        if not modern:
+            raise SystemExit(
+                f"FAIL: {WHEELHOUSE_ENV}={wheelhouse} contains no "
+                f"setuptools>={_MIN_BACKEND[0]} wheel "
+                f"(found: {[Path(c).name for c in candidates] or 'none'})"
+            )
+        return [modern[-1]]
     setuptools_wheels = _find_host_wheels("setuptools")
-    modern = [w for w in setuptools_wheels if _wheel_version(w) >= (70, 1)]
+    modern = [w for w in setuptools_wheels if _wheel_version(w) >= _MIN_BACKEND]
     if modern:
         return [modern[-1]]
-    wheel_wheels = _find_host_wheels("wheel")
-    if setuptools_wheels and wheel_wheels:
-        return [setuptools_wheels[-1], wheel_wheels[-1]]
     raise SystemExit(
-        "FAIL: no offline wheel-capable build backend on this host "
-        f"(setuptools found: {setuptools_wheels or 'none'}, "
-        f"wheel found: {wheel_wheels or 'none'})"
+        f"FAIL: no offline PEP-639-capable setuptools>={_MIN_BACKEND[0]} "
+        f"wheel on this host (found: "
+        f"{[Path(w).name for w in setuptools_wheels] or 'none'}); pre-seed "
+        f"one in a network-allowed step and point {WHEELHOUSE_ENV} at it, "
+        "e.g. python3 -m pip download --dest <dir> --no-deps 'setuptools>=77'"
     )
 
 SENTINEL = "CANARY-SENTINEL-MUST-NOT-LEAK-7f3a"
@@ -165,6 +193,8 @@ def main() -> int:
                         ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(REPO / "pyproject.toml", srccopy / "pyproject.toml")
         shutil.copy2(REPO / "README.md", srccopy / "README.md")
+        # license-files = ["LICENSE"]: the wheel must really ship it.
+        shutil.copy2(REPO / "LICENSE", srccopy / "LICENSE")
 
         venv = base / "venv"
         sh([sys.executable, "-m", "venv", venv], cwd=base, env=env)
@@ -204,7 +234,26 @@ def main() -> int:
         check(proc.stdout == source_template,
               "installed default_template_text() matches the source template")
 
+        print("== installed distribution metadata ==")
+        proc = sh(
+            [vpython, "-c",
+             "from importlib.metadata import distribution\n"
+             "dist = distribution('fable-session')\n"
+             "print(dist.version)\n"
+             "print(dist.metadata['License-Expression'])\n"],
+            cwd=outside_cwd, env=env,
+        )
+        version_line, license_line = proc.stdout.splitlines()[:2]
+        check(version_line == "0.3.0b1",
+              f"installed distribution version is 0.3.0b1 (got {version_line})")
+        check(license_line == "MIT",
+              "installed metadata carries the SPDX License-Expression MIT")
+
         print("== installed console commands respond to --help ==")
+        proc = sh([venv / "bin" / "fable-session", "--version"],
+                  cwd=outside_cwd, env=env)
+        check("0.3.0b1" in proc.stdout,
+              "fable-session --version reports 0.3.0b1")
         proc = sh([venv / "bin" / "fable-session", "--help"],
                   cwd=outside_cwd, env=env)
         for word in ("fable-session", "run", "audit", "watch"):
@@ -217,11 +266,9 @@ def main() -> int:
                   f"fable-session {sub} --help names itself")
         for cmd in ("claude-context-run", "claude-context-audit-models",
                     "claude-session-watchdog"):
-            proc = sh([venv / "bin" / cmd, "--help"], cwd=outside_cwd, env=env)
-            check(cmd in proc.stdout,
-                  f"deprecated alias {cmd} --help still names itself")
-            check("deprecated" in proc.stdout,
-                  f"deprecated alias {cmd} --help says it is deprecated")
+            check(not (venv / "bin" / cmd).exists(),
+                  f"removed 0.1 alias {cmd} is not installed (0.3.0b1 "
+                  "dropped it after its one migration release)")
         check(not (venv / "bin" / "fs").exists(),
               "no 'fs' command was installed")
 

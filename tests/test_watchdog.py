@@ -650,5 +650,101 @@ class TestStateHygiene(WatchdogFixture):
         self.assertIn("absolute", err)
 
 
+class TestTerminalUsage(WatchdogFixture):
+    """0.3.0b1: terminal events carry the bounded usage summary when it is
+    structurally available — and never invent one when it is missing or
+    malformed. Events/state still carry no paths, prompt text, result
+    text, or tool payloads."""
+
+    USAGE = {
+        FABLE: {"inputTokens": 5, "outputTokens": 7,
+                "cacheReadInputTokens": 11, "cacheCreationInputTokens": 13,
+                "webSearchRequests": 1, "costUSD": 0.25},
+        SONNET: {"inputTokens": 2, "outputTokens": 3,
+                 "cacheReadInputTokens": 4, "cacheCreationInputTokens": 5,
+                 "webSearchRequests": 0, "costUSD": 0.75},
+    }
+    EXPECTED = {
+        "input_tokens": 7,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 15,
+        "cache_creation_input_tokens": 18,
+        "web_search_requests": 1,
+        "total_cost_usd": 1.0,
+    }
+
+    def result_with_usage(self, usage, subtype="success", is_error=False):
+        obj = json.loads(result_line(subtype=subtype, is_error=is_error))
+        obj["modelUsage"] = usage
+        return json.dumps(obj)
+
+    def once(self):
+        return run_cli(["--manifest", str(self.manifest), "--once"])
+
+    def completed_events(self, out, kind="completed"):
+        return [e for e in events_of(out) if e["event"] == kind]
+
+    def test_completed_event_carries_aggregated_usage(self):
+        self.write_transcript([
+            assistant_line("done"), self.result_with_usage(self.USAGE),
+        ])
+        self.write_manifest()
+        rc, out, err = self.once()
+        self.assertEqual(rc, 0, err)
+        (completed,) = self.completed_events(out)
+        self.assertEqual(completed["usage"], self.EXPECTED)
+        self.assertNotIn(SENTINEL, out)
+
+    def test_completed_error_event_carries_usage_too(self):
+        self.write_transcript([
+            assistant_line("partial"),
+            self.result_with_usage(self.USAGE,
+                                   subtype="error_during_execution",
+                                   is_error=True),
+        ])
+        self.write_manifest()
+        rc, out, err = self.once()
+        self.assertEqual(rc, 1, err)
+        (completed,) = self.completed_events(out, "completed_error")
+        self.assertEqual(completed["usage"], self.EXPECTED)
+
+    def test_missing_usage_makes_no_usage_claim(self):
+        self.write_transcript([assistant_line("done"), result_line()])
+        self.write_manifest()
+        rc, out, err = self.once()
+        self.assertEqual(rc, 0, err)
+        (completed,) = self.completed_events(out)
+        self.assertNotIn("usage", completed)
+
+    def test_malformed_usage_is_never_invented(self):
+        self.write_transcript([
+            assistant_line("done"),
+            self.result_with_usage({FABLE: {"inputTokens": "corrupt"}}),
+        ])
+        self.write_manifest()
+        rc, out, err = self.once()
+        self.assertEqual(rc, 0, err)
+        (completed,) = self.completed_events(out)
+        self.assertNotIn("usage", completed)
+
+    def test_usage_events_dedupe_and_state_stays_hygienic(self):
+        self.write_transcript([
+            assistant_line("done"), self.result_with_usage(self.USAGE),
+        ])
+        self.write_manifest()
+        rc, out, err = self.once()
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.completed_events(out))
+        # A second scan of the unchanged lane emits nothing new.
+        rc, out, err = self.once()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, "")
+        # Dedupe state carries identity + event keys only: no usage
+        # numbers, no cost, no transcript content.
+        state_text = (self.base / "watchdog.state.json").read_text("utf-8")
+        for banned in ("usage", "total_cost_usd", "0.25", "costUSD", SENTINEL):
+            self.assertNotIn(banned, state_text)
+
+
 if __name__ == "__main__":
     unittest.main()

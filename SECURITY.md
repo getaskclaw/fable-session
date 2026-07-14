@@ -46,4 +46,5 @@ case and will not be fixed "as a feature".
 
 ## Supported versions
 
-Only the latest release line (0.2.x) receives security fixes.
+Only the latest release line — 0.3.x, currently the 0.3.0b1 public beta —
+receives security fixes.

@@ -22,8 +22,8 @@ Scope and rules:
   the tests are composed from fragments at runtime, so no tracked file
   contains a credential-shaped literal — never inline one;
 - verifies the fixed naming decisions (distribution ``fable-session``,
-  import package ``fable_session``, canonical CLI plus the three legacy
-  aliases, and NEVER ``fs``);
+  import package ``fable_session``, exactly the canonical CLI — the three
+  deprecated 0.1 aliases were removed in 0.3.0b1 — and NEVER ``fs``);
 - verifies the RESOLVED license state: ``LICENSE`` is the standard MIT
   text with the exact ``Copyright (c) 2026 AskClaw contributors`` line,
   ``pyproject.toml`` metadata says MIT, and the official project URLs
@@ -32,14 +32,17 @@ Scope and rules:
   it) must never come back in ANY tracked file;
 - verifies README/PUBLIC_RELEASE_CHECKLIST.md/SECURITY.md identify MIT,
   the official repository URL, and GitHub private vulnerability reporting
-  truthfully. The official PRIVATE repository exists, reserved for the
-  independently reviewed clean-history root, so stale wording claiming it
-  is uncreated fails, transient wording pinning its momentary state
-  (empty / commitless / zero-ref claims, which the approved clean-root
-  push would falsify) fails, SECURITY must not condition its reporting
-  channel on a future publication, the checklist must keep its BLOCKED
-  status, the dirty-history warning (the existing git history must never
-  be pushed publicly), and unchecked export/review/visibility blockers;
+  truthfully. The official PRIVATE repository exists and holds exactly one
+  independently reviewed clean root commit, so stale wording claiming it
+  is uncreated fails, transient wording pinning a momentary state
+  (empty / commitless / zero-ref claims) fails, SECURITY must not
+  condition its reporting channel on a future publication, and the
+  checklist must keep: its BLOCKED status, the dirty-history warning (the
+  ORIGINAL pre-export working history must never be pushed publicly), the
+  checked record of the reviewed clean root commit, the named
+  full-history scan gate, and unchecked visibility and
+  vulnerability-reporting blockers (reporting is a public-repo setting,
+  enabled and verified immediately AFTER the flip);
 - verifies the README notices and the guardrail files exist.
 
 Exit codes: 0 ready (current tree only — git HISTORY is explicitly not
@@ -132,7 +135,13 @@ CREDENTIAL_RES = tuple(
         r"\bgithub" + r"_pat_[A-Za-z0-9_]{20,}\b",      # GitHub fine-grained PAT
         r"\bsk-" + r"ant-[A-Za-z0-9_-]{8,}",            # Anthropic-style key
         r"-----BEGIN" + r" [A-Z ]*PRIVATE KEY-----",    # PEM private key
-        r"(?i)\b(passw" + r"ord|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S+",
+        # Assignment-shaped credentials. The negative lookahead exempts
+        # exactly the GitHub Actions permission GRANTS (`id-token: write`,
+        # `token: read`, `token: none`) that release workflows legitimately
+        # declare — a grant keyword is not a credential value; any other
+        # value after these keys still fails the scan.
+        r"(?i)\b(passw" + r"ord|passwd|secret|token|api[_-]?key)"
+        r"\s*[=:]\s*(?!(?:write|read|none)\b)\S+",
     )
 )
 
@@ -178,8 +187,14 @@ def check_naming(findings: list[str]) -> None:
     project = data.get("project", {})
     if project.get("name") != "fable-session":
         findings.append("pyproject.toml: distribution name is not fable-session")
-    if project.get("version") != "0.2.0":
-        findings.append("pyproject.toml: version is not 0.2.0")
+    if project.get("version") != "0.3.0b1":
+        findings.append("pyproject.toml: version is not 0.3.0b1")
+    for alias in ("claude-context-run", "claude-context-audit-models",
+                  "claude-session-watchdog"):
+        if alias in project.get("scripts", {}):
+            findings.append(
+                f"pyproject.toml: removed deprecated alias {alias!r} is back"
+            )
     scripts = project.get("scripts", {})
     if "fable-session" not in scripts:
         findings.append("pyproject.toml: canonical fable-session script missing")
@@ -195,10 +210,17 @@ def check_naming(findings: list[str]) -> None:
     if (REPO / "src" / "claude_context_tools").exists():
         findings.append("old src/claude_context_tools package still present")
 
-    # The license decision is RESOLVED: MIT, in the setuptools-68-compatible
-    # table form. Anything else is drift, not a new decision.
-    if project.get("license") != {"text": "MIT"}:
-        findings.append("pyproject.toml: license metadata is not MIT")
+    # The license decision is RESOLVED: MIT, in the current SPDX expression
+    # form (PEP 639) with explicit license files. Anything else is drift,
+    # not a new decision.
+    if project.get("license") != "MIT":
+        findings.append("pyproject.toml: license metadata is not the SPDX "
+                        "expression 'MIT'")
+    if project.get("license-files") != ["LICENSE"]:
+        findings.append("pyproject.toml: license-files must be ['LICENSE']")
+    if project.get("dependencies", []) != []:
+        findings.append("pyproject.toml: runtime dependencies must stay "
+                        "empty (stdlib only)")
     if project.get("urls") != EXPECTED_PROJECT_URLS:
         findings.append(
             "pyproject.toml: project URLs must be exactly the official "
@@ -315,16 +337,43 @@ def check_docs(findings: list[str]) -> None:
                 "is gone"
             )
         _check_repo_claims("PUBLIC_RELEASE_CHECKLIST.md", text, findings)
-        unchecked = [_flat(item) for item in _checklist_items(text)
+        if "full_history_readiness_check" not in text:
+            findings.append(
+                "PUBLIC_RELEASE_CHECKLIST.md: the full-history scan gate "
+                "(tests/full_history_readiness_check.py, run on the exact "
+                "release commit) is gone"
+            )
+        items = _checklist_items(text)
+        unchecked = [_flat(item) for item in items
                      if item.startswith("- [ ]")]
-        for word in ("export", "review", "visibility"):
-            if not any(word in item for item in unchecked):
+        checked = [_flat(item) for item in items
+                   if item.startswith("- [x]")]
+        for phrase in ("visibility", "vulnerability reporting"):
+            if not any(phrase in item for item in unchecked):
                 findings.append(
                     "PUBLIC_RELEASE_CHECKLIST.md: no unchecked blocker "
-                    f"mentions {word!r} — clean-history export, independent "
-                    "review, and public visibility must stay explicitly "
-                    "incomplete"
+                    f"mentions {phrase!r} — the visibility flip and the "
+                    "post-flip private-vulnerability-reporting enable/verify "
+                    "must stay explicitly incomplete"
                 )
+        # The clean-history export/review blocker is RESOLVED: the official
+        # private repository holds exactly one reviewed clean root commit.
+        # An unchecked export blocker would be stale; a missing checked
+        # record of the resolution would be untruthful.
+        if any("export" in item for item in unchecked):
+            findings.append(
+                "PUBLIC_RELEASE_CHECKLIST.md: stale unchecked export "
+                "blocker — the clean-history export is resolved (one "
+                "reviewed clean root commit)"
+            )
+        if not any("official private repository" in item
+                   and "reviewed clean root commit" in item
+                   for item in checked):
+            findings.append(
+                "PUBLIC_RELEASE_CHECKLIST.md: no checked item records that "
+                "the official private repository holds the one reviewed "
+                "clean root commit"
+            )
 
     security = REPO / "SECURITY.md"
     if security.is_file():
@@ -379,8 +428,9 @@ def main() -> int:
             print(f"  - {finding}")
         return 1
     print("PUBLIC READINESS: PASS (current tracked tree only — license is "
-          "MIT, but the existing git history is NOT covered by this check "
-          "and must not be pushed publicly)")
+          "MIT; git history is covered separately by "
+          "tests/full_history_readiness_check.py, and the ORIGINAL "
+          "pre-export working history must not be pushed publicly)")
     return 0
 
 

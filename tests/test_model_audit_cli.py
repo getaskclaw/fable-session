@@ -211,6 +211,90 @@ class TestVerdictExitCodes(CliFixture):
         self.assertNotIn(SENTINEL, out)
 
 
+class TestUsageReporting(CliFixture):
+    """0.3.0b1: privacy-safe usage aggregates ride the audit output —
+    stable bounded keys in JSON, an explicit null/unavailable for missing
+    or malformed optional usage, never any transcript text."""
+
+    USAGE = {
+        FABLE: {"inputTokens": 10, "outputTokens": 20,
+                "cacheReadInputTokens": 30, "cacheCreationInputTokens": 40,
+                "webSearchRequests": 1, "costUSD": 0.75},
+        HAIKU: {"inputTokens": 1, "outputTokens": 2,
+                "cacheReadInputTokens": 3, "cacheCreationInputTokens": 4,
+                "webSearchRequests": 0, "costUSD": 0.25},
+    }
+
+    def test_json_output_carries_bounded_usage(self):
+        path = self.write("usage.jsonl", [
+            assistant_line("msg_01", FABLE, text="done"),
+            result_line(model_usage=self.USAGE),
+        ])
+        rc, out, err = run_cli(["--transcript", str(path),
+                                "--requested-model", FABLE,
+                                "--format", "json"])
+        self.assertEqual(rc, 0, err)
+        audit = json.loads(out)
+        self.assertEqual(audit["usage"], {
+            "input_tokens": 11,
+            "output_tokens": 22,
+            "cache_read_input_tokens": 33,
+            "cache_creation_input_tokens": 44,
+            "web_search_requests": 1,
+            "total_cost_usd": 1.0,
+        })
+
+    def test_json_missing_usage_is_an_explicit_null(self):
+        path = self.write("no-usage.jsonl", [
+            assistant_line("msg_01", FABLE, text="done"),
+            result_line(),
+        ])
+        rc, out, _ = run_cli(["--transcript", str(path),
+                              "--requested-model", FABLE,
+                              "--format", "json"])
+        self.assertEqual(rc, 0)
+        audit = json.loads(out)
+        self.assertIn("usage", audit)
+        self.assertIsNone(audit["usage"])
+
+    def test_json_malformed_usage_is_null_and_never_pure(self):
+        path = self.write("bad-usage.jsonl", [
+            assistant_line("msg_01", FABLE, text="done"),
+            result_line(model_usage={FABLE: {"inputTokens": "corrupt"}}),
+        ])
+        rc, out, _ = run_cli(["--transcript", str(path),
+                              "--requested-model", FABLE,
+                              "--format", "json"])
+        self.assertEqual(rc, 2, "usage corruption must not prove purity")
+        audit = json.loads(out)
+        self.assertIsNone(audit["usage"])
+        self.assertIn("malformed_model_usage", audit["reason_codes"])
+        self.assertEqual(audit["verdict"], "UNKNOWN")
+
+    def test_text_output_reports_usage_without_content(self):
+        path = self.write("usage-text.jsonl", [
+            assistant_line("msg_01", FABLE, text=f"done {SENTINEL}"),
+            result_line(model_usage=self.USAGE),
+        ])
+        rc, out, _ = run_cli(["--transcript", str(path),
+                              "--requested-model", FABLE])
+        self.assertEqual(rc, 0)
+        self.assertIn("usage:", out)
+        self.assertIn("input_tokens=11", out)
+        self.assertIn("total_cost_usd=1.0", out)
+        self.assertNotIn(SENTINEL, out)
+
+    def test_text_output_says_usage_unavailable(self):
+        path = self.write("usage-none.jsonl", [
+            assistant_line("msg_01", FABLE, text="done"),
+            result_line(),
+        ])
+        rc, out, _ = run_cli(["--transcript", str(path),
+                              "--requested-model", FABLE])
+        self.assertEqual(rc, 0)
+        self.assertIn("usage: unavailable", out)
+
+
 class TestManifestMode(CliFixture):
     def test_manifest_mode_matches_explicit_mode(self):
         rc_a, out_a, _ = run_cli(
@@ -322,12 +406,11 @@ class TestPackaging(unittest.TestCase):
         pyproject = (
             Path(__file__).resolve().parents[1] / "pyproject.toml"
         ).read_text(encoding="utf-8")
-        # Canonical command plus the deprecated one-release alias.
+        # Exactly the canonical command; the deprecated 0.1 aliases were
+        # removed in 0.3.0b1 after their one migration release.
         self.assertIn('fable-session = "fable_session.cli:main"', pyproject)
-        self.assertIn(
-            'claude-context-audit-models = "fable_session.model_audit:legacy_main"',
-            pyproject,
-        )
+        self.assertNotIn("claude-context-audit-models", pyproject)
+        self.assertNotIn("legacy_main", pyproject)
 
 
 if __name__ == "__main__":

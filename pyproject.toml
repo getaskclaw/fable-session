@@ -1,14 +1,38 @@
 [build-system]
-requires = ["setuptools>=68"]
+# PEP 639 (SPDX license expression + license-files) needs setuptools >= 77.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "fable-session"
-version = "0.2.0"
+version = "0.3.0b1"
 description = "Bounded, pinned Claude Code sessions: launcher, post-run model-purity audit, and exact-lane watchdog. Unofficial; not affiliated with Anthropic."
+readme = "README.md"
 requires-python = ">=3.12"
-# Table form: the pinned offline build uses setuptools 68 (pre-PEP-639).
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
+# Runtime dependencies stay empty by contract: Python 3.12 stdlib only.
+dependencies = []
+keywords = [
+    "claude",
+    "claude-code",
+    "tmux",
+    "session",
+    "audit",
+    "agent",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    # Honest platform claim: Linux is the tested real-host combination.
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development",
+    "Topic :: Utilities",
+]
 
 [project.urls]
 Homepage = "https://github.com/getaskclaw/fable-session"
@@ -16,13 +40,10 @@ Repository = "https://github.com/getaskclaw/fable-session"
 Issues = "https://github.com/getaskclaw/fable-session/issues"
 
 [project.scripts]
+# Exactly one console command. The deprecated 0.1 compatibility aliases
+# were retained for exactly one migration release (0.2.x) and are removed
+# here. Never add an `fs` alias.
 fable-session = "fable_session.cli:main"
-# Deprecated compatibility aliases, retained for exactly one migration
-# release. They delegate to the renamed implementation under the old
-# command names. Never add an `fs` alias.
-claude-context-run = "fable_session.runner:legacy_main"
-claude-context-audit-models = "fable_session.model_audit:legacy_main"
-claude-session-watchdog = "fable_session.watchdog:legacy_main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

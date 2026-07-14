@@ -1,20 +1,26 @@
 """Migration contract: the project is `fable-session` / `fable_session`.
 
-Pins the fixed user decisions of the rename release:
+Pins the fixed user decisions of the rename release, updated for the
+0.3.0b1 public beta:
 
-- import package `fable_session` at version 0.2.0; the old
+- import package `fable_session` at PEP 440 version 0.3.0b1; the old
   `claude_context_tools` import package is gone from the tree;
-- distribution `fable-session == 0.2.0`, licensed MIT: metadata says MIT
+- distribution `fable-session == 0.3.0b1`, licensed MIT: metadata says MIT
   and the standard MIT `LICENSE` file exists (the old placeholder wording
   must never come back — see tests/test_mit_release.py);
-- exactly one canonical console command `fable-session` plus the three
-  documented deprecated aliases, and never, under any name or value, `fs`;
+- exactly one canonical console command `fable-session`, and never, under
+  any name or value, `fs`. The three deprecated 0.1 compatibility aliases
+  (`claude-context-run`, `claude-context-audit-models`,
+  `claude-session-watchdog`) were retained for exactly one migration
+  release (0.2.x) and are REMOVED in this post-0.2 release — no console
+  entry, no `legacy_main`;
 - default config/state paths under `~/.config/fable-session` and
   `~/.local/state/fable-session`; the old `claude-context` directories are
   never read or adopted implicitly;
 - manifests written by the runner identify the tool as `fable-session`;
 - audit and watchdog still accept an OLD-schema manifest (tool string
-  `claude-context-run 0.1.0`) when explicitly pointed at one.
+  `claude-context-run 0.1.0`) when explicitly pointed at one — manifest
+  compatibility outlives the alias commands.
 """
 
 import contextlib
@@ -33,13 +39,16 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 
+# The one-migration-release aliases are gone: exactly one console command.
 EXPECTED_SCRIPTS = {
     "fable-session": "fable_session.cli:main",
-    # One migration release of documented deprecated compatibility aliases.
-    "claude-context-run": "fable_session.runner:legacy_main",
-    "claude-context-audit-models": "fable_session.model_audit:legacy_main",
-    "claude-session-watchdog": "fable_session.watchdog:legacy_main",
 }
+
+REMOVED_ALIASES = (
+    "claude-context-run",
+    "claude-context-audit-models",
+    "claude-session-watchdog",
+)
 
 SID = "33333333-3333-4333-8333-333333333333"
 
@@ -49,9 +58,9 @@ def pyproject():
 
 
 class TestImportPackage(unittest.TestCase):
-    def test_fable_session_imports_at_0_2_0(self):
+    def test_fable_session_imports_at_0_3_0b1(self):
         fable_session = importlib.import_module("fable_session")
-        self.assertEqual(fable_session.__version__, "0.2.0")
+        self.assertEqual(fable_session.__version__, "0.3.0b1")
 
     def test_old_import_package_is_gone(self):
         self.assertFalse(
@@ -79,14 +88,16 @@ class TestDistributionMetadata(unittest.TestCase):
     def test_distribution_name_and_version(self):
         data = pyproject()
         self.assertEqual(data["project"]["name"], "fable-session")
-        self.assertEqual(data["project"]["version"], "0.2.0")
+        # PEP 440 beta version; the GitHub prerelease tag is v0.3.0-beta.1.
+        self.assertEqual(data["project"]["version"], "0.3.0b1")
 
     def test_license_is_mit_with_a_license_file(self):
-        # The license decision is resolved: MIT. Metadata uses the
-        # setuptools-68-compatible table form and the standard MIT text
+        # The license decision is resolved: MIT. 0.3.0b1 metadata uses the
+        # current SPDX expression form (PEP 639) and the standard MIT text
         # ships as LICENSE (full contract: tests/test_mit_release.py).
         data = pyproject()
-        self.assertEqual(data["project"]["license"], {"text": "MIT"})
+        self.assertEqual(data["project"]["license"], "MIT")
+        self.assertEqual(data["project"]["license-files"], ["LICENSE"])
         self.assertTrue((REPO / "LICENSE").is_file(), "LICENSE must exist")
         for name in ("LICENSE.md", "LICENSE.txt", "COPYING"):
             self.assertFalse((REPO / name).exists(),
@@ -223,52 +234,37 @@ class TestManifestToolIdentity(unittest.TestCase):
             )
 
 
-class TestLegacyAliases(unittest.TestCase):
-    """The three old console names survive one migration release as
-    documented deprecated aliases delegating to the renamed implementation,
-    with their old prog names and error prefixes intact."""
+class TestLegacyAliasesRemoved(unittest.TestCase):
+    """0.3.0b1 removes the three deprecated 0.1 compatibility console
+    aliases scheduled for exactly one migration release (0.2.x): no console
+    entry points, no `legacy_main` delegates. Old-manifest READING
+    compatibility stays (TestOldManifestCompatibility)."""
 
-    def run_legacy(self, module_name, argv):
-        module = importlib.import_module(f"fable_session.{module_name}")
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                rc = module.legacy_main(argv)
-            except SystemExit as exc:
-                rc = int(exc.code or 0)
-        return rc, out.getvalue(), err.getvalue()
+    def test_no_legacy_console_scripts_in_pyproject(self):
+        scripts = pyproject()["project"]["scripts"]
+        self.assertEqual(scripts, EXPECTED_SCRIPTS)
+        for alias in REMOVED_ALIASES:
+            self.assertNotIn(alias, scripts)
 
-    def test_legacy_help_keeps_old_names_and_says_deprecated(self):
-        for module_name, old_name in (
-            ("runner", "claude-context-run"),
-            ("model_audit", "claude-context-audit-models"),
-            ("watchdog", "claude-session-watchdog"),
-        ):
-            rc, out, err = self.run_legacy(module_name, ["--help"])
-            self.assertEqual(rc, 0, f"{old_name} --help must exit 0")
-            self.assertIn(old_name, out)
-            self.assertIn("deprecated", out.lower())
-            self.assertIn("fable-session", out)
+    def test_no_legacy_main_delegates_remain(self):
+        for module_name in ("runner", "model_audit", "watchdog"):
+            module = importlib.import_module(f"fable_session.{module_name}")
+            self.assertFalse(
+                hasattr(module, "legacy_main"),
+                f"fable_session.{module_name}.legacy_main must be removed",
+            )
+            self.assertFalse(hasattr(module, "LEGACY_PROG"))
 
-    def test_legacy_error_prefixes_are_preserved(self):
-        rc, out, err = self.run_legacy(
-            "model_audit", ["--transcript", "relative.jsonl",
-                            "--requested-model", "claude-fable-5"]
-        )
-        self.assertEqual(rc, 2)
-        self.assertIn("claude-context-audit-models: error:", err)
-
-        rc, out, err = self.run_legacy(
-            "watchdog", ["--manifest", "relative.json", "--once"]
-        )
-        self.assertEqual(rc, 2)
-        self.assertIn("claude-session-watchdog: error:", err)
-
-        rc, out, err = self.run_legacy(
-            "runner", ["--project", "example", "--task", "relative.md"]
-        )
-        self.assertEqual(rc, 2)
-        self.assertIn("claude-context-run: error:", err)
+    def test_canonical_help_no_longer_advertises_deprecated_aliases(self):
+        for module_name in ("runner", "model_audit", "watchdog"):
+            module = importlib.import_module(f"fable_session.{module_name}")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                try:
+                    module.main(["--help"])
+                except SystemExit:
+                    pass
+            self.assertNotIn("deprecated compatibility alias", out.getvalue())
 
 
 class TestOldManifestCompatibility(unittest.TestCase):
@@ -332,6 +328,19 @@ class TestOldManifestCompatibility(unittest.TestCase):
             rc = model_audit.main(["--manifest", str(self.manifest)])
         self.assertEqual(rc, 0, f"expected PURE on old manifest; stderr={err.getvalue()}")
         self.assertIn("verdict: PURE", out.getvalue())
+
+    def test_manifest_without_payload_created_flag_is_still_accepted(self):
+        # Backward compatibility for the 0.3.0b1 follow-up field: manifests
+        # written before `payload_files_created` existed carry no such key
+        # and must stay fully readable — nothing keys off it.
+        data = json.loads(self.manifest.read_text(encoding="utf-8"))
+        self.assertNotIn("payload_files_created", data)
+        model_audit = importlib.import_module("fable_session.model_audit")
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(
+                model_audit.main(["--manifest", str(self.manifest)]), 0
+            )
 
     def test_watchdog_reads_old_manifest(self):
         watchdog = importlib.import_module("fable_session.watchdog")

@@ -146,6 +146,11 @@ DEFAULT_STATE_DIR = Path.home() / ".local" / "state" / "fable-session"
 # must satisfy the allowlist.
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
+# Allowlist for run-scoped private file names (payload files): one path
+# component, leading alphanumeric, then letters/digits/'.'/'_'/'-'. A
+# leading dot (and thus '.'/'..') is rejected by the first class.
+_PRIVATE_FILENAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
 # Directory opens never follow a symlink in the final component: a swapped
 # entry fails with ELOOP instead of silently redirecting writes.
 _DIR_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -421,6 +426,48 @@ class ReservedRun:
                 "refusing to write a manifest to an orphaned directory"
             )
         return self._fd
+
+    def write_private_file(self, name: str, data: bytes) -> Path:
+        """Create *name* exclusively inside the bound run directory and
+        durably write *data* (mode 0600, ``O_EXCL | O_NOFOLLOW``, via the
+        held run-directory FD — never a re-traversed path).
+
+        Used for run-scoped private payload files (the brief/task prompt
+        bytes the capture wrapper verifies by hash). An existing entry —
+        including a planted symlink — is never overwritten, adopted, or
+        followed; the write fails closed as a :class:`StateError`."""
+        if not isinstance(name, str) or not _PRIVATE_FILENAME_RE.fullmatch(name):
+            raise StateError(
+                f"unsafe private file name {name!r}: names must exactly "
+                f"match {_PRIVATE_FILENAME_RE.pattern} (single path "
+                "component; no separators, whitespace, or control characters)"
+            )
+        dir_fd = self._held_fd()
+        display = self.path / name
+        try:
+            fd = os.open(
+                name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=dir_fd,
+            )
+        except OSError as exc:
+            raise StateError(
+                f"cannot create private file {display} exclusively ({exc}); "
+                "existing entries and symlinks are never overwritten, "
+                "adopted, or followed"
+            ) from exc
+        try:
+            try:
+                _write_all(fd, data, display)
+                os.fsync(fd)
+            except OSError as exc:
+                raise StateError(
+                    f"cannot write private file {display}: {exc}"
+                ) from exc
+        finally:
+            _close_quietly(fd)
+        return display
 
     def write_manifest(self, manifest: dict) -> Path:
         """Atomically publish ``manifest`` through the held run FD.

@@ -106,7 +106,6 @@ DEFAULT_SETTLE_SECONDS = 10.0
 STATE_FILENAME = "watchdog.state.json"
 
 PROG = "fable-session watch"
-LEGACY_PROG = "claude-session-watchdog"
 
 EVENT_COMPLETED = "completed"
 EVENT_COMPLETED_ERROR = "completed_error"
@@ -325,10 +324,17 @@ def _lane_events(lane: Lane, scan: dict) -> tuple[list[tuple[str, dict]], str | 
         )
     elif scan["result_count"] == 1:
         meta = scan["result"]
+        # Bounded usage summary rides the terminal event only when it is
+        # structurally available (never invented from missing or malformed
+        # modelUsage; still no paths, prompts, results, or tool payloads).
+        usage = ({"usage": scan["usage"]} if scan.get("usage") is not None
+                 else {})
         if meta["subtype"] == "success" and meta["is_error"] is False:
-            terminal = (EVENT_COMPLETED, {"event": EVENT_COMPLETED, **meta})
+            terminal = (EVENT_COMPLETED,
+                        {"event": EVENT_COMPLETED, **meta, **usage})
         else:
-            terminal = (EVENT_COMPLETED_ERROR, {"event": EVENT_COMPLETED_ERROR, **meta})
+            terminal = (EVENT_COMPLETED_ERROR,
+                        {"event": EVENT_COMPLETED_ERROR, **meta, **usage})
     elif reasons:
         # Malformed evidence with no terminal result yet: a diagnostic, not
         # a terminal state — the stream may still be running. Keyed by the
@@ -466,11 +472,6 @@ def _parse_args(argv: list[str] | None, prog: str = PROG) -> argparse.Namespace:
         "completion, 1 confirmed unsuccessful/ambiguous/interrupted "
         "terminal state, 2 usage or input error."
     )
-    if prog == LEGACY_PROG:
-        description += (
-            " This command name is a deprecated compatibility alias of "
-            "'fable-session watch', retained for one migration release."
-        )
     parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument(
         "--manifest",
@@ -577,13 +578,6 @@ def main(argv: list[str] | None = None, prog: str = PROG) -> int:
     except WatchdogError as exc:
         print(f"{prog}: error: {exc}", file=sys.stderr)
         return EXIT_ERROR
-
-
-def legacy_main(argv: list[str] | None = None) -> int:
-    """Deprecated ``claude-session-watchdog`` compatibility alias (one
-    migration release only): identical flags and behavior under the old
-    command name."""
-    return main(argv, prog=LEGACY_PROG)
 
 
 if __name__ == "__main__":

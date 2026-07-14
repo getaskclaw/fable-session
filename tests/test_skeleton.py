@@ -12,7 +12,7 @@ from fable_session import brief, config, jsonl, runner, state, watchdog
 
 class TestSkeleton(unittest.TestCase):
     def test_package_version(self):
-        self.assertEqual(fable_session.__version__, "0.2.0")
+        self.assertEqual(fable_session.__version__, "0.3.0b1")
 
     def test_modules_import(self):
         for module in (config, brief, runner, state, jsonl, watchdog):
