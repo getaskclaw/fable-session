@@ -83,7 +83,7 @@ four small, practical things:
 - **a model and usage audit afterwards** — proof, from the session's
   own JSONL evidence, of which models served it and what it cost.
 
-This removes *accidental* pause triggers; it does not guarantee that a
+This can reduce avoidable pause triggers; it does not guarantee that a
 session is never paused — a real pause still stops the run.
 
 ## Why trust it?
