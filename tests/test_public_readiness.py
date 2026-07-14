@@ -10,7 +10,9 @@ Two layers, both deterministic and offline:
 
 Plus the guardrail files of the migration release: the rewritten README
 notices, SECURITY.md without an invented contact, the public-release
-checklist that keeps release blocked, and a parseable CI workflow.
+checklist that truthfully records the post-flip public-beta status (the
+source is public; only the v0.3.0-beta.1 prerelease tag is pending), and
+a parseable CI workflow.
 
 History is out of scope here by design: the readiness check covers the
 current tree only. Old history still contains the removed internal
@@ -384,21 +386,26 @@ class TestSecurityPolicy(unittest.TestCase):
 
 
 class TestPublicReleaseChecklist(unittest.TestCase):
-    def test_checklist_blocks_release_on_the_known_blockers(self):
+    def test_checklist_records_the_post_flip_public_beta_status(self):
         path = REPO / "PUBLIC_RELEASE_CHECKLIST.md"
         self.assertTrue(path.is_file(), "PUBLIC_RELEASE_CHECKLIST.md is missing")
         text = path.read_text(encoding="utf-8").lower()
         for phrase in (
-            "license",          # resolved MIT — the entry must stay documented
-            "history",          # old history holds removed internal references
-            "export",           # clean-history export/review not complete
-            "owner",            # owner/URLs resolved — must stay documented
-            "remote",           # this checkout configures no remote to it
-            "visibility",       # repo must stay private until release
-            "private",          # the official PRIVATE repository exists
+            "license",           # resolved MIT — must stay documented
+            "history",           # the old-history warning is permanent
+            "export",            # clean-history export resolved + recorded
+            "owner",             # owner/URLs resolved — must stay documented
+            "visibility",        # resolved: the repository is public
+            "vulnerability reporting",  # resolved: enabled and verified
+            "branch protection",        # resolved: protected main
+            "v0.3.0-beta.1",     # the sole remaining operational action
         ):
             self.assertIn(phrase, text, f"checklist must cover: {phrase}")
-        self.assertIn("blocked", text)
+        self.assertNotIn(
+            "blocked", text,
+            "stale BLOCKED status — the source is public and only the "
+            "prerelease tag remains",
+        )
 
 
 # Verified action pins (tag SHAs), with their friendly versions. These are

@@ -628,7 +628,7 @@ python3 tests/full_history_readiness_check.py
 
 ## Contributing
 
-Small, focused contributions are welcome once the repository is public:
+Small, focused contributions are welcome — the repository is public:
 open an issue or PR at the official repository. Keep changes test-first
 (`python3 -m unittest discover -s tests`), offline, stdlib-only, and
 within the documented guarantees — anything that weakens the no-fallback,
@@ -640,12 +640,15 @@ never a public issue.
 
 fable-session is licensed under the **MIT License** — see [LICENSE](LICENSE);
 package metadata says the same. The official home for this project is
-`https://github.com/getaskclaw/fable-session` (private while the release
-checklist is completed; it holds the independently reviewed clean root
-commit). Public release remains blocked until the remaining items in
-`PUBLIC_RELEASE_CHECKLIST.md` are complete; the ORIGINAL pre-export
-working history must never be pushed publicly. Security reports: see
-`SECURITY.md`.
+`https://github.com/getaskclaw/fable-session` — the repository is public,
+holds the independently reviewed clean history, and has GitHub private
+vulnerability reporting enabled and verified. The source-level
+public-beta gates in `PUBLIC_RELEASE_CHECKLIST.md` are complete; the
+`v0.3.0-beta.1` GitHub prerelease does not exist yet — its tag is pushed
+only after the release-status PR merges and protected-main CI passes,
+and only a successful run of the tag workflow creates the prerelease.
+The ORIGINAL pre-export working history must never be pushed publicly.
+Security reports: see `SECURITY.md`.
 
 ## Out of scope
 

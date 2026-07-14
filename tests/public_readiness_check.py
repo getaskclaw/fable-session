@@ -32,17 +32,19 @@ Scope and rules:
   it) must never come back in ANY tracked file;
 - verifies README/PUBLIC_RELEASE_CHECKLIST.md/SECURITY.md identify MIT,
   the official repository URL, and GitHub private vulnerability reporting
-  truthfully. The official PRIVATE repository exists and holds exactly one
-  independently reviewed clean root commit, so stale wording claiming it
-  is uncreated fails, transient wording pinning a momentary state
-  (empty / commitless / zero-ref claims) fails, SECURITY must not
-  condition its reporting channel on a future publication, and the
-  checklist must keep: its BLOCKED status, the dirty-history warning (the
-  ORIGINAL pre-export working history must never be pushed publicly), the
-  checked record of the reviewed clean root commit, the named
-  full-history scan gate, and unchecked visibility and
-  vulnerability-reporting blockers (reporting is a public-repo setting,
-  enabled and verified immediately AFTER the flip);
+  truthfully. The official repository is PUBLIC, holds exactly the
+  independently reviewed clean history, and has private vulnerability
+  reporting enabled and verified, so stale wording claiming it is
+  uncreated or private fails, a stale BLOCKED release status fails,
+  transient wording pinning a momentary state (empty / commitless /
+  zero-ref claims) fails, SECURITY must not condition its reporting
+  channel on a future publication, and the checklist must keep: its
+  source-is-public status, the dirty-history warning (the ORIGINAL
+  pre-export working history must never be pushed publicly), the checked
+  records of the reviewed clean root commit, the visibility flip, the
+  reporting enablement, and branch protection, the named full-history
+  scan gate, and exactly one unchecked item — the pending v0.3.0-beta.1
+  prerelease tag, the sole remaining operational action;
 - verifies the README notices and the guardrail files exist.
 
 Exit codes: 0 ready (current tree only — git HISTORY is explicitly not
@@ -83,7 +85,7 @@ MIT_REQUIRED_PHRASES = (
 STALE_LICENSE_NEEDLE = "propri" + "etary"
 STALE_BLOCKER_WORD = "undec" + "ided"
 
-# The repository at OFFICIAL_REPO_URL exists (private); release docs
+# The repository at OFFICIAL_REPO_URL exists (public); release docs
 # claiming it is uncreated — or conditioning SECURITY's reporting channel
 # on a future publication — are stale. Composed so no tracked file
 # contains the phrases literally; docs wrap lines, so these needles are
@@ -94,6 +96,18 @@ STALE_UNCREATED_NEEDLES = (
     "not " + "created yet",
 )
 STALE_FUTURE_PUBLICATION_NEEDLE = "once the repository is " + "published"
+
+# The repository is PUBLIC since the visibility flip (recorded, with the
+# reporting and branch-protection gates, in PUBLIC_RELEASE_CHECKLIST.md).
+# Release docs regressing to the pre-flip private state are stale.
+# Composed so no tracked file contains the claims literally; matched
+# whitespace-normalized.
+STALE_PRIVATE_NEEDLES = (
+    "official private " + "repository",
+    "repository is " + "private",
+    "while the repository is " + "private",
+    "still " + "private",
+)
 
 # Transient truths must never be pinned in release docs: the moment the
 # reviewed clean-history root is pushed, any claim that the repository is
@@ -276,7 +290,13 @@ def _check_repo_claims(name: str, text: str, findings: list[str]) -> None:
         if needle in flattened:
             findings.append(
                 f"{name}: stale claim that the official repository is "
-                f"uncreated ({needle!r}) — it exists (private)"
+                f"uncreated ({needle!r}) — it exists (public)"
+            )
+    for needle in STALE_PRIVATE_NEEDLES:
+        if needle in flattened:
+            findings.append(
+                f"{name}: stale claim that the official repository is "
+                f"private ({needle!r}) — it is public"
             )
     for needle in TRANSIENT_EMPTY_NEEDLES:
         if needle in flattened:
@@ -289,9 +309,11 @@ def _check_repo_claims(name: str, text: str, findings: list[str]) -> None:
 
 def check_docs(findings: list[str]) -> None:
     """README/checklist/SECURITY must identify MIT and the official URL
-    truthfully, keep the dirty-history warning, the BLOCKED status, and the
-    unchecked export/review/visibility blockers, and never reintroduce the
-    resolved license blocker or the stale repository-is-uncreated claim."""
+    truthfully, keep the dirty-history warning and the source-is-public
+    status, record the resolved visibility/reporting/branch-protection
+    gates, keep the pending v0.3.0-beta.1 prerelease tag as the only
+    unchecked item, and never reintroduce the resolved license blocker,
+    a BLOCKED status, or a stale repository-is-uncreated/-private claim."""
     readme = REPO / "README.md"
     if readme.is_file():
         text = readme.read_text(encoding="utf-8")
@@ -303,6 +325,21 @@ def check_docs(findings: list[str]) -> None:
         if STALE_BLOCKER_WORD in text.lower():
             findings.append(
                 "README.md: reintroduces the resolved license blocker wording"
+            )
+        if "the repository is public" not in _flat(text):
+            findings.append(
+                "README.md: must state that the official repository is "
+                "public"
+            )
+        if "private vulnerability reporting enabled" not in _flat(text):
+            findings.append(
+                "README.md: must state that GitHub private vulnerability "
+                "reporting is enabled on the official repository"
+            )
+        if "blocked" in text.lower():
+            findings.append(
+                "README.md: stale claim that public release is blocked — "
+                "the source-level public-beta gates are complete"
             )
         _check_repo_claims("README.md", text, findings)
 
@@ -331,10 +368,16 @@ def check_docs(findings: list[str]) -> None:
                 "PUBLIC_RELEASE_CHECKLIST.md: the dirty-history warning "
                 "(existing history must never be pushed publicly) is gone"
             )
-        if "blocked" not in lowered:
+        if "blocked" in lowered:
             findings.append(
-                "PUBLIC_RELEASE_CHECKLIST.md: the BLOCKED release status "
-                "is gone"
+                "PUBLIC_RELEASE_CHECKLIST.md: stale BLOCKED release status "
+                "— the source is public; only the v0.3.0-beta.1 prerelease "
+                "tag remains"
+            )
+        if "the source is public" not in _flat(text):
+            findings.append(
+                "PUBLIC_RELEASE_CHECKLIST.md: the canonical post-flip "
+                "status ('the source is PUBLIC') is missing"
             )
         _check_repo_claims("PUBLIC_RELEASE_CHECKLIST.md", text, findings)
         if "full_history_readiness_check" not in text:
@@ -348,30 +391,41 @@ def check_docs(findings: list[str]) -> None:
                      if item.startswith("- [ ]")]
         checked = [_flat(item) for item in items
                    if item.startswith("- [x]")]
-        for phrase in ("visibility", "vulnerability reporting"):
-            if not any(phrase in item for item in unchecked):
+        # The visibility flip, the post-flip reporting enablement, and
+        # branch protection are RESOLVED: each must be recorded as a
+        # checked item, and none may regress to an unchecked blocker.
+        for phrase in ("visibility", "vulnerability reporting",
+                       "branch protection"):
+            if not any(phrase in item for item in checked):
                 findings.append(
-                    "PUBLIC_RELEASE_CHECKLIST.md: no unchecked blocker "
-                    f"mentions {phrase!r} — the visibility flip and the "
-                    "post-flip private-vulnerability-reporting enable/verify "
-                    "must stay explicitly incomplete"
+                    "PUBLIC_RELEASE_CHECKLIST.md: no checked item records "
+                    f"the resolved {phrase!r} gate — the flip and its "
+                    "post-flip settings are complete and must stay recorded"
                 )
-        # The clean-history export/review blocker is RESOLVED: the official
-        # private repository holds exactly one reviewed clean root commit.
-        # An unchecked export blocker would be stale; a missing checked
-        # record of the resolution would be untruthful.
-        if any("export" in item for item in unchecked):
+        for phrase in ("visibility", "vulnerability reporting", "export"):
+            if any(phrase in item for item in unchecked):
+                findings.append(
+                    "PUBLIC_RELEASE_CHECKLIST.md: stale unchecked "
+                    f"{phrase!r} blocker — that gate is resolved; a "
+                    "regression to the pre-flip state is untruthful"
+                )
+        # Exactly one operational action remains: pushing the canonical
+        # prerelease tag after this status PR merges and protected-main CI
+        # passes. (The len check short-circuits before unchecked[0].)
+        if not (len(unchecked) == 1
+                and "v0.3.0-beta.1" in unchecked[0]
+                and "prerelease tag" in unchecked[0]):
             findings.append(
-                "PUBLIC_RELEASE_CHECKLIST.md: stale unchecked export "
-                "blocker — the clean-history export is resolved (one "
-                "reviewed clean root commit)"
+                "PUBLIC_RELEASE_CHECKLIST.md: exactly one unchecked item "
+                "must remain — the pending v0.3.0-beta.1 prerelease tag "
+                "(the sole remaining operational action)"
             )
-        if not any("official private repository" in item
+        if not any("official repository" in item
                    and "reviewed clean root commit" in item
                    for item in checked):
             findings.append(
                 "PUBLIC_RELEASE_CHECKLIST.md: no checked item records that "
-                "the official private repository holds the one reviewed "
+                "the official repository holds the one reviewed "
                 "clean root commit"
             )
 
