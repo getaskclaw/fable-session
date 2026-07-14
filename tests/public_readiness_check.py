@@ -45,7 +45,14 @@ Scope and rules:
   reporting enablement, and branch protection, the named full-history
   scan gate, and exactly one unchecked item — the pending v0.3.0-beta.1
   prerelease tag, the sole remaining operational action;
-- verifies the README notices and the guardrail files exist.
+- verifies the README notices and the guardrail files exist;
+- verifies the beginner-first README contract: the plain-words
+  explanation (local Python wrapper for the Claude Code CLI — not a
+  model, not an Anthropic product), the preserved ``Session paused``
+  screenshot at docs/assets/fable-5-session-paused.jpg with its visible
+  message transcribed as indexable plain text, the no-bypass wording,
+  and working links to docs/QUICKSTART.md and docs/REFERENCE.md (both
+  must exist).
 
 Exit codes: 0 ready (current tree only — git HISTORY is explicitly not
 covered and must not be pushed publicly; see PUBLIC_RELEASE_CHECKLIST.md),
@@ -460,6 +467,45 @@ def check_notices(findings: list[str]) -> None:
         findings.append("README.md: does-not-bypass-safeguards notice missing")
     for path in ("SECURITY.md", "PUBLIC_RELEASE_CHECKLIST.md",
                  ".github/workflows/ci.yml"):
+        if not (REPO / path).is_file():
+            findings.append(f"{path} missing")
+    check_beginner_readme(findings, text, plain)
+
+
+def check_beginner_readme(findings: list[str], text: str,
+                          plain: str) -> None:
+    """Beginner-first landing-page contract: plain-words explanation, the
+    preserved Session paused screenshot with an indexable transcription,
+    explicit no-bypass behavior, and links into docs/."""
+    flat = " ".join(plain.split())
+    for needle in ("local python wrapper", "not a model",
+                   "not an anthropic product"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: beginner explanation missing ({needle!r})")
+    screenshot = "docs/assets/fable-5-session-paused.jpg"
+    if screenshot not in text:
+        findings.append(
+            "README.md: the Session paused screenshot "
+            f"({screenshot}) is not referenced")
+    for needle in ("session paused",
+                   "fable 5's safeguards flagged this message",
+                   "1. switch to opus 4.8",
+                   "2. edit prompt and retry with fable 5"):
+        if needle not in flat:
+            findings.append(
+                "README.md: indexable Session paused transcription "
+                f"missing ({needle!r})")
+    for needle in ("does not continue a paused run",
+                   "does not switch models",
+                   "a real pause is recorded and the run stops"):
+        if needle not in flat:
+            findings.append(
+                f"README.md: no-bypass behavior wording missing ({needle!r})")
+    for link in ("docs/QUICKSTART.md", "docs/REFERENCE.md"):
+        if link not in text:
+            findings.append(f"README.md: link to {link} missing")
+    for path in ("docs/QUICKSTART.md", "docs/REFERENCE.md", screenshot):
         if not (REPO / path).is_file():
             findings.append(f"{path} missing")
 

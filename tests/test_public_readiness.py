@@ -19,6 +19,7 @@ current tree only. Old history still contains the removed internal
 references and must never be pushed publicly (PUBLIC_RELEASE_CHECKLIST.md).
 """
 
+import hashlib
 import importlib.util
 import re
 import shutil
@@ -29,6 +30,17 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+
+# Beginner-first documentation layout: README is the landing page, the
+# deep operator/agent material lives in docs/, and the user-supplied
+# "Session paused" screenshot is preserved byte-for-byte.
+QUICKSTART = REPO / "docs" / "QUICKSTART.md"
+REFERENCE = REPO / "docs" / "REFERENCE.md"
+SCREENSHOT_RELPATH = "docs/assets/fable-5-session-paused.jpg"
+SCREENSHOT = REPO / SCREENSHOT_RELPATH
+SCREENSHOT_SHA256 = (
+    "7df5717543f0b5b6853b0e302708d2f68c1b251a7f72719e4e2a927b2e86a54f"
+)
 
 # Internal identifiers, composed so this file never contains them literally.
 INTERNAL_NEEDLES = [
@@ -271,9 +283,9 @@ class TestReadmeNotices(unittest.TestCase):
 
 class TestPublicBetaDocs(unittest.TestCase):
     """0.3.0b1 README/SECURITY contract: real installation guidance, honest
-    prerequisites and platform claims, budget/usage documentation, the
-    prerelease tag name, the updated payload privacy contract, and the
-    completed alias removal."""
+    prerequisites and platform claims, and the prerelease tag name. The
+    deep payload/budget/usage/migration contracts moved with their prose to
+    docs/REFERENCE.md and are enforced there (TestReferenceDoc)."""
 
     def read(self, name="README.md"):
         return (REPO / name).read_text(encoding="utf-8")
@@ -288,15 +300,19 @@ class TestPublicBetaDocs(unittest.TestCase):
         self.assertIn(f'uv tool install "fable-session @ {pinned}"', text)
         self.assertIn(f'pip install "fable-session @ {pinned}"', text)
 
-    def test_readme_never_recommends_unqualified_index_installs(self):
+    def test_no_doc_recommends_unqualified_index_installs(self):
         # Until the name is actually owned/published on the package index,
-        # an unqualified install could fetch nothing — or a squatter.
-        text = self.read()
-        for banned in ("pipx install fable-session",
-                       "uv tool install fable-session",
-                       "pip install fable-session"):
-            self.assertNotIn(banned, text,
-                             f"unqualified command recommended: {banned!r}")
+        # an unqualified install could fetch nothing — or a squatter. The
+        # ban covers every user-facing doc, not just the README.
+        for path in (REPO / "README.md", QUICKSTART, REFERENCE):
+            text = path.read_text(encoding="utf-8")
+            for banned in ("pipx install fable-session",
+                           "uv tool install fable-session",
+                           "pip install fable-session"):
+                self.assertNotIn(
+                    banned, text,
+                    f"{path.name}: unqualified command recommended: "
+                    f"{banned!r}")
 
     def test_readme_pre_index_warning_precedes_every_install_command(self):
         text = self.read()
@@ -315,10 +331,6 @@ class TestPublicBetaDocs(unittest.TestCase):
         self.assertIn("only after", text)
         self.assertIn("tag exists", text)
 
-    def test_readme_documents_the_payload_created_flag(self):
-        text = self.read()
-        self.assertIn("payload_files_created", text)
-
     def test_readme_lists_prerequisites_and_the_tested_combination(self):
         text = self.read()
         self.assertIn("Python 3.12", text)
@@ -330,22 +342,175 @@ class TestPublicBetaDocs(unittest.TestCase):
         for banned in ("Windows", "macOS", "works everywhere"):
             self.assertNotIn(banned, text)
 
-    def test_readme_documents_budget_pass_through(self):
-        text = self.read()
-        self.assertIn("max_budget_usd", text)
-        self.assertIn("--max-budget-usd", text)
-
-    def test_readme_documents_usage_reporting(self):
-        text = self.read()
-        self.assertIn("total_cost_usd", text)
-        self.assertIn("modelUsage", text)
-
     def test_readme_names_the_prerelease_tag(self):
         text = self.read()
         self.assertIn("0.3.0b1", text)
         self.assertIn("v0.3.0-beta.1", text)
 
-    def test_readme_privacy_contract_matches_the_payload_mechanism(self):
+    def test_security_supports_the_0_3_line(self):
+        text = self.read("SECURITY.md")
+        self.assertIn("0.3.x", text)
+        self.assertNotIn("(0.2.x)", text)
+
+
+def _norm(text):
+    """Lowercase, bold markers stripped, whitespace (incl. wraps)
+    collapsed — for prose needles that may wrap across lines."""
+    return " ".join(text.replace("**", "").lower().split())
+
+
+class TestBeginnerReadme(unittest.TestCase):
+    """The README is a beginner-first landing page: one-sentence
+    explanation, the preserved 'Session paused' screenshot with its
+    visible message as indexable plain text, explicit
+    what-it-does/does-not-do framing, and links into docs/."""
+
+    def read(self):
+        return (REPO / "README.md").read_text(encoding="utf-8")
+
+    def test_readme_stays_a_short_landing_page(self):
+        # Roughly 150-250 lines; a loose band, never an exact count.
+        lines = len(self.read().splitlines())
+        self.assertGreaterEqual(lines, 100, "landing page suspiciously bare")
+        self.assertLessEqual(
+            lines, 300,
+            "README grew past a beginner landing page — move deep "
+            "material to docs/REFERENCE.md")
+
+    def test_readme_opens_with_a_one_sentence_beginner_explanation(self):
+        text = _norm(self.read())
+        for needle in ("local python wrapper",
+                       "claude code",
+                       "not a model",
+                       "not an anthropic product"):
+            self.assertIn(needle, text,
+                          f"beginner explanation missing: {needle!r}")
+
+    def test_readme_shows_the_screenshot_near_the_top(self):
+        text = self.read()
+        self.assertIn("Have you seen this?", text)
+        self.assertIn(SCREENSHOT_RELPATH, text)
+        # "Near the top": before the Install section, not buried below it.
+        self.assertLess(text.find(SCREENSHOT_RELPATH),
+                        text.find("## Install"),
+                        "screenshot must appear before the Install section")
+
+    def test_readme_transcribes_the_screenshot_as_indexable_text(self):
+        text = self.read()
+        # Exact numbered options, preserved verbatim.
+        self.assertIn("1. Switch to Opus 4.8", text)
+        self.assertIn("2. Edit prompt and retry with Fable 5", text)
+        # The visible message, wrap-tolerant.
+        flat = _norm(text)
+        for needle in (
+            "session paused",
+            "fable 5's safeguards flagged this message",
+            "the safeguards are intentionally broad right now and may "
+            "flag safe and routine coding, cybersecurity, or biology "
+            "work",
+            "these measures let us bring you mythos-level capabilities "
+            "sooner, and we're working to refine them",
+            "send feedback with /feedback or learn more",
+        ):
+            self.assertIn(needle, flat,
+                          f"indexable transcription missing: {needle!r}")
+
+    def test_readme_spells_out_what_it_never_does_to_a_paused_run(self):
+        flat = _norm(self.read())
+        for needle in ("does not continue a paused run",
+                       "does not edit or retry a flagged prompt",
+                       "does not switch models",
+                       "a real pause is recorded and the run stops"):
+            self.assertIn(needle, flat,
+                          f"no-bypass wording missing: {needle!r}")
+
+    def test_readme_keeps_a_plain_privacy_warning(self):
+        self.assertIn("never put secrets", _norm(self.read()))
+
+    def test_readme_links_quickstart_and_reference(self):
+        text = self.read()
+        self.assertIn("docs/QUICKSTART.md", text)
+        self.assertIn("docs/REFERENCE.md", text)
+
+    def test_readme_keeps_natural_discovery_phrases(self):
+        text = self.read()
+        for phrase in ("Claude Code", "Fable 5", "Session paused",
+                       "bounded context", "no automatic fallback",
+                       "tmux", "JSONL", "model audit"):
+            self.assertIn(phrase, text,
+                          f"discovery phrase missing: {phrase!r}")
+
+    def test_screenshot_bytes_are_preserved_exactly(self):
+        self.assertTrue(SCREENSHOT.is_file(), f"{SCREENSHOT_RELPATH} missing")
+        digest = hashlib.sha256(SCREENSHOT.read_bytes()).hexdigest()
+        self.assertEqual(
+            digest, SCREENSHOT_SHA256,
+            "the user-supplied screenshot was altered — its bytes must be "
+            "preserved exactly (no crop, recompress, or redraw)")
+
+    def test_screenshot_is_tracked(self):
+        out = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", SCREENSHOT_RELPATH],
+            cwd=REPO, capture_output=True, text=True,
+        )
+        self.assertEqual(out.returncode, 0,
+                         f"{SCREENSHOT_RELPATH} must be git-tracked")
+
+
+LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
+
+
+class TestDocsRelativeLinksResolve(unittest.TestCase):
+    """Every relative markdown link in the user-facing docs must resolve
+    inside the repository (moving sections must not strand links)."""
+
+    def assert_links_resolve(self, path):
+        text = path.read_text(encoding="utf-8")
+        for target in LINK_RE.findall(text):
+            if target.startswith(("http://", "https://", "#", "mailto:")):
+                continue
+            rel = target.split("#")[0]
+            resolved = (path.parent / rel).resolve()
+            self.assertTrue(
+                resolved.exists(),
+                f"{path.relative_to(REPO)}: broken relative link {target!r}")
+            self.assertIn(str(REPO), str(resolved),
+                          f"{path.name}: link escapes the repo: {target!r}")
+
+    def test_readme_links_resolve(self):
+        self.assert_links_resolve(REPO / "README.md")
+
+    def test_quickstart_links_resolve(self):
+        self.assert_links_resolve(QUICKSTART)
+
+    def test_reference_links_resolve(self):
+        self.assert_links_resolve(REFERENCE)
+
+
+class TestReferenceDoc(unittest.TestCase):
+    """docs/REFERENCE.md carries the deep operator/agent material moved
+    out of the README, with every technical contract preserved: payload
+    privacy, budget pass-through, usage reporting, audit verdicts, watch
+    events, migration, development, and release notes."""
+
+    def read(self):
+        self.assertTrue(REFERENCE.is_file(), "docs/REFERENCE.md is missing")
+        return REFERENCE.read_text(encoding="utf-8")
+
+    def test_reference_documents_the_payload_created_flag(self):
+        self.assertIn("payload_files_created", self.read())
+
+    def test_reference_documents_budget_pass_through(self):
+        text = self.read()
+        self.assertIn("max_budget_usd", text)
+        self.assertIn("--max-budget-usd", text)
+
+    def test_reference_documents_usage_reporting(self):
+        text = self.read()
+        self.assertIn("total_cost_usd", text)
+        self.assertIn("modelUsage", text)
+
+    def test_reference_privacy_contract_matches_the_payload_mechanism(self):
         text = self.read()
         # The command-line visibility warning stays prominent and truthful:
         # the brief remains inspectable on the Claude process, the task
@@ -359,7 +524,25 @@ class TestPublicBetaDocs(unittest.TestCase):
         # The old claim that payloads ride the tmux command line is gone.
         self.assertNotIn("deliberately deferred", text)
 
-    def test_readme_says_the_aliases_are_removed(self):
+    def test_reference_documents_no_fallback_enforcement(self):
+        text = self.read()
+        self.assertIn("switchModelsOnFlag", text)
+        self.assertIn("--fallback-model", text)
+        self.assertIn("--dangerously-skip-permissions", text)
+
+    def test_reference_keeps_the_audit_verdicts(self):
+        text = self.read()
+        for verdict in ("PURE", "MIXED", "UNKNOWN"):
+            self.assertIn(verdict, text)
+
+    def test_reference_keeps_the_watch_event_vocabulary(self):
+        text = self.read()
+        for event in ("refusal_pause", "model_fallback", "permission_block",
+                      "completed_error", "completed_ambiguous",
+                      "interrupted"):
+            self.assertIn(event, text)
+
+    def test_reference_says_the_aliases_are_removed(self):
         text = self.read()
         self.assertIn("claude-context-run", text)  # migration table stays
         self.assertNotIn("will be removed in the release after 0.2.0", text)
@@ -367,10 +550,62 @@ class TestPublicBetaDocs(unittest.TestCase):
         flat_text = " ".join(text.lower().split())
         self.assertIn("removed in 0.3.0b1", flat_text)
 
-    def test_security_supports_the_0_3_line(self):
-        text = self.read("SECURITY.md")
-        self.assertIn("0.3.x", text)
-        self.assertNotIn("(0.2.x)", text)
+
+class TestQuickstartDoc(unittest.TestCase):
+    """docs/QUICKSTART.md walks one safe end-to-end beginner example:
+    checkout, registry, repo profile, task file, dry run, launch, one
+    watch, one audit — placeholders only, dry-run before launch, no
+    bypass flags, no budget cap, pinned Fable 5 high with fallback stop,
+    and the manifest flow exactly as the runner prints it."""
+
+    def read(self):
+        self.assertTrue(QUICKSTART.is_file(), "docs/QUICKSTART.md is missing")
+        return QUICKSTART.read_text(encoding="utf-8")
+
+    def test_quickstart_covers_the_whole_lifecycle_in_order(self):
+        text = self.read()
+        positions = [text.find(marker) for marker in (
+            "git clone",            # checkout
+            "projects.toml",        # registry
+            "agent-context/profiles",  # repo profile
+            "# Task:",              # task file
+            "--dry-run",            # dry run first
+            "--launch",             # explicit launch
+            "fable-session watch",  # one watch
+            "fable-session audit",  # one audit
+        )]
+        self.assertNotIn(-1, positions,
+                         f"lifecycle step missing (positions: {positions})")
+        self.assertEqual(positions, sorted(positions),
+                         "lifecycle steps must appear in beginner order")
+
+    def test_quickstart_pins_fable_5_high_with_fallback_stop(self):
+        text = self.read()
+        self.assertIn('model = "claude-fable-5"', text)
+        self.assertIn('effort = "high"', text)
+        self.assertIn('fallback = "stop"', text)
+
+    def test_quickstart_sets_no_budget_cap(self):
+        self.assertNotIn("max_budget_usd", self.read())
+
+    def test_quickstart_uses_the_manifest_flow(self):
+        text = self.read()
+        self.assertIn("manifest.json", text)
+        self.assertIn("--manifest", text)
+
+    def test_quickstart_never_launches_claude_raw_or_bypasses(self):
+        text = self.read()
+        self.assertNotIn("dangerously", text)
+        self.assertNotRegex(
+            text, r"(?m)^\s*claude(\s|$)",
+            "the quickstart must never show a raw `claude` launch — the "
+            "runner builds the command")
+
+    def test_quickstart_uses_safe_placeholders_and_no_credentials(self):
+        text = self.read()
+        self.assertIn("/srv/example-project", text)
+        for banned in ("ANTHROPIC_API_KEY=", "export ANTHROPIC"):
+            self.assertNotIn(banned, text)
 
 
 class TestSecurityPolicy(unittest.TestCase):
