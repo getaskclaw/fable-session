@@ -8,15 +8,18 @@ Pins the resolved license decision and the official public location:
 - `pyproject.toml` metadata says MIT (setuptools-68-compatible
   `license = { text = "MIT" }`) and carries the exact official project
   URLs at https://github.com/getaskclaw/fable-session;
-- README, PUBLIC_RELEASE_CHECKLIST.md, and SECURITY.md truthfully identify
+- README (the Simplified-Chinese landing page),
+  PUBLIC_RELEASE_CHECKLIST.md, and SECURITY.md truthfully identify
   MIT, the official repository URL, and GitHub private vulnerability
   reporting — the official repository is PUBLIC, holds exactly the
   independently reviewed clean history, and has private vulnerability
   reporting enabled and verified (recorded in the checklist), so the docs
-  must neither claim it is still uncreated or private, nor claim the
-  `v0.3.0-beta.1` GitHub prerelease exists before its tag workflow
-  succeeds, nor pin a transient momentary state (empty / commitless /
-  zero-ref claims);
+  must neither claim it is still uncreated or private, nor pin a
+  transient momentary state (empty / commitless / zero-ref claims). The
+  `v0.3.0-beta.1` tag workflow succeeded: README and checklist must
+  record the live GitHub prerelease at its exact releases/tag URL, with
+  no stale pending-tag wording and package-index publication still out
+  of scope;
 - the readiness checker (tests/public_readiness_check.py) fails the tree
   if any of the above regresses: LICENSE absent or non-MIT, metadata
   reverted to the old placeholder, official URLs drifting, or the docs
@@ -94,6 +97,10 @@ TRANSIENT_EMPTY_NEEDLES = (
 )
 
 RELEASE_DOCS = ("README.md", "PUBLIC_RELEASE_CHECKLIST.md", "SECURITY.md")
+
+# The live prerelease: tag pushed, release workflow succeeded, GitHub
+# prerelease created at exactly this URL.
+RELEASE_URL = OFFICIAL_URL + "/releases/tag/v0.3.0-beta.1"
 
 
 def flat(text):
@@ -254,26 +261,35 @@ class TestDocsIdentifyMitTruthfully(unittest.TestCase):
             "SECURITY.md must not invent an email/contact address",
         )
 
-    def test_docs_say_public_but_never_claim_the_prerelease_exists(self):
-        # The repository IS public now; README and the checklist must say
-        # so. The v0.3.0-beta.1 GitHub prerelease/tag does NOT exist yet,
-        # so no doc may claim any release artifact is live before the tag
-        # workflow succeeds.
-        readme = flat((REPO / "README.md").read_text(encoding="utf-8"))
-        self.assertIn("the repository is public", readme)
-        checklist = flat(
-            (REPO / "PUBLIC_RELEASE_CHECKLIST.md").read_text(encoding="utf-8"))
-        self.assertIn("the source is public", checklist)
-        # ("once the ... prerelease exists" stays legitimate conditional
-        # wording; only present-tense availability claims are banned.)
+    def test_docs_say_public_and_record_the_live_prerelease(self):
+        # The repository IS public and the v0.3.0-beta.1 tag workflow
+        # succeeded: README (in Chinese) and the checklist must say so
+        # and point at the exact releases/tag URL.
+        readme_text = (REPO / "README.md").read_text(encoding="utf-8")
+        self.assertIn("仓库已公开", flat(readme_text))
+        self.assertIn(RELEASE_URL, readme_text)
+        checklist_text = (
+            REPO / "PUBLIC_RELEASE_CHECKLIST.md").read_text(encoding="utf-8")
+        self.assertIn("the source is public", flat(checklist_text))
+        self.assertIn(RELEASE_URL, checklist_text)
+        # No stale pending-tag wording may survive the release. Composed
+        # so this file never contains the claims literally.
+        stale_pending = (
+            "does not exist " + "yet",
+            "prerelease tag " + "is pending",
+            "sole remaining operational " + "action",
+            "until that workflow " + "succeeds",
+        )
         for name in RELEASE_DOCS:
             lowered = flat((REPO / name).read_text(encoding="utf-8"))
-            for claim in ("prerelease is live", "prerelease is available",
-                          "the prerelease exists", "has been published",
-                          "now live"):
+            for claim in stale_pending:
                 self.assertNotIn(
                     claim, lowered,
-                    f"{name} must not claim the prerelease is live")
+                    f"{name} still carries stale pending-tag wording")
+        # PyPI stays out of scope: the docs may only mention it to say
+        # the package is NOT there.
+        self.assertIn("没有发布到 PyPI", readme_text)
+        self.assertIn("out of scope", flat(checklist_text))
 
     def test_docs_do_not_claim_the_repo_is_private(self):
         # Post-flip: any claim that the official repository is (still)
@@ -372,16 +388,25 @@ class TestDocsIdentifyMitTruthfully(unittest.TestCase):
             f"the export blocker is resolved; unchecked items: {unchecked}",
         )
 
-    def test_checklist_sole_unchecked_item_is_the_prerelease_tag(self):
-        unchecked = [flat(item) for item in checklist_items()
+    def test_checklist_records_the_shipped_prerelease_with_nothing_open(self):
+        items = checklist_items()
+        unchecked = [flat(item) for item in items
                      if item.startswith("- [ ]")]
         self.assertEqual(
-            len(unchecked), 1,
-            "exactly one operational action may remain (the v0.3.0-beta.1 "
-            f"prerelease tag); unchecked items: {unchecked}",
+            unchecked, [],
+            "the v0.3.0-beta.1 prerelease shipped — no unchecked "
+            f"operational action may remain; unchecked items: {unchecked}",
         )
-        self.assertIn("v0.3.0-beta.1", unchecked[0])
-        self.assertIn("prerelease tag", unchecked[0])
+        checked = [flat(item) for item in items
+                   if item.startswith("- [x]")]
+        self.assertTrue(
+            any("v0.3.0-beta.1" in item and "prerelease tag" in item
+                and "releases/tag/v0.3.0-beta.1" in item
+                for item in checked),
+            "a checked item must record the shipped v0.3.0-beta.1 "
+            "prerelease tag with its GitHub release URL; "
+            f"checked items: {checked}",
+        )
 
     def test_checklist_records_reporting_enabled_after_the_flip(self):
         # Private vulnerability reporting is a PUBLIC-repository setting:
@@ -604,13 +629,30 @@ class TestReadinessCheckerGuardsMitState(unittest.TestCase):
         self.doCleanups()
         self.assert_finding(findings, "vulnerability reporting")
 
-    def test_checklist_checking_off_the_pending_tag_fails(self):
+    def test_checklist_unchecking_the_prerelease_record_fails(self):
+        # The prerelease shipped; regressing its record to an unchecked
+        # blocker would be untruthful.
         self.mutate("PUBLIC_RELEASE_CHECKLIST.md", lambda raw: raw.replace(
-            b"- [ ] **Push the `v0.3.0-beta.1` prerelease tag",
-            b"- [x] **Push the `v0.3.0-beta.1` prerelease tag"))
+            b"- [x] **Prerelease tag and GitHub prerelease",
+            b"- [ ] **Prerelease tag and GitHub prerelease"))
         findings = self.scan()
         self.doCleanups()
         self.assert_finding(findings, "v0.3.0-beta.1")
+
+    def test_checklist_dropping_the_prerelease_record_fails(self):
+        self.mutate("PUBLIC_RELEASE_CHECKLIST.md", lambda raw: raw.replace(
+            b"Prerelease tag", b"Tag").replace(
+            b"prerelease tag", b"tag"))
+        findings = self.scan()
+        self.doCleanups()
+        self.assert_finding(findings, "prerelease tag")
+
+    def test_readme_losing_the_release_url_fails(self):
+        self.mutate("README.md", lambda raw: raw.replace(
+            b"/releases/tag/v0.3.0-beta.1", b"/releases"))
+        findings = self.scan()
+        self.doCleanups()
+        self.assert_finding(findings, "README.md: must link")
 
     def test_docs_claiming_the_repo_is_private_fails(self):
         stale = ("\nNote: the official repository " +

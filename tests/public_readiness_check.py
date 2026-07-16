@@ -43,18 +43,23 @@ Scope and rules:
   pre-export working history must never be pushed publicly), the checked
   records of the reviewed clean root commit, the visibility flip, the
   reporting enablement, and branch protection, the named full-history
-  scan gate, and exactly one unchecked item — the pending v0.3.0-beta.1
-  prerelease tag, the sole remaining operational action;
-- verifies the README notices and the guardrail files exist;
+  scan gate, and a checked record of the shipped v0.3.0-beta.1
+  prerelease (tag pushed, release workflow succeeded, GitHub prerelease
+  live at its releases/tag URL) with NO unchecked operational action
+  left — package-index publication stays out of scope;
+- verifies the README notices and the guardrail files exist. The README
+  is the Simplified-Chinese landing page, so its prose needles are
+  Chinese; exact commands, flags, URLs, evidence strings, and the
+  verbatim English ``Session paused`` transcription stay untranslated;
 - verifies the beginner-first README contract: the plain-words
-  explanation (local Python wrapper for the Claude Code CLI — not a
-  model, not an Anthropic product), the preserved ``Session paused``
+  explanation (本地 Python 封装 for the Claude Code CLI — 不是模型,
+  不是 Anthropic 的产品), the preserved ``Session paused``
   screenshot at docs/assets/fable-5-session-paused.jpg with its visible
-  message transcribed as indexable plain text, the no-bypass wording,
-  and working links to docs/QUICKSTART.md and docs/REFERENCE.md (both
-  must exist);
-- verifies the evidence-first README contract: explicit Why try it? /
-  Why trust it? / Who should try it / Current limits sections, backed
+  message transcribed as indexable plain English text, the Chinese
+  no-bypass wording right after it, and working links to
+  docs/QUICKSTART.md and docs/REFERENCE.md (both must exist);
+- verifies the evidence-first README contract: explicit why-try /
+  why-trust / audience / current-limits sections, backed
   only by verified evidence (the deterministic gates plus the one real
   Linux / Claude Code 2.1.208 smoke), honest audience and limits
   wording, a link to the privacy-safe docs/VALIDATION.md record (which
@@ -81,6 +86,10 @@ REPO = Path(__file__).resolve().parents[1]
 # --- resolved license/URL decisions (fixed; drift is a finding) -------------
 
 OFFICIAL_REPO_URL = "https://github.com/getaskclaw/fable-session"
+# The live prerelease (tag pushed, release workflow succeeded): release
+# docs must record it at exactly this URL and never regress to
+# pending-tag wording. Package-index publication stays out of scope.
+RELEASE_URL = OFFICIAL_REPO_URL + "/releases/tag/v0.3.0-beta.1"
 EXPECTED_PROJECT_URLS = {
     "Homepage": OFFICIAL_REPO_URL,
     "Repository": OFFICIAL_REPO_URL,
@@ -327,9 +336,12 @@ def check_docs(findings: list[str]) -> None:
     """README/checklist/SECURITY must identify MIT and the official URL
     truthfully, keep the dirty-history warning and the source-is-public
     status, record the resolved visibility/reporting/branch-protection
-    gates, keep the pending v0.3.0-beta.1 prerelease tag as the only
-    unchecked item, and never reintroduce the resolved license blocker,
-    a BLOCKED status, or a stale repository-is-uncreated/-private claim."""
+    gates, record the shipped v0.3.0-beta.1 prerelease as a checked item
+    with no unchecked operational action left, and never reintroduce the
+    resolved license blocker, a BLOCKED status, or a stale
+    repository-is-uncreated/-private claim. The README states the
+    public/reporting/prerelease facts in its Chinese landing-page
+    wording."""
     readme = REPO / "README.md"
     if readme.is_file():
         text = readme.read_text(encoding="utf-8")
@@ -342,15 +354,21 @@ def check_docs(findings: list[str]) -> None:
             findings.append(
                 "README.md: reintroduces the resolved license blocker wording"
             )
-        if "the repository is public" not in _flat(text):
+        if "仓库已公开" not in _flat(text):
             findings.append(
                 "README.md: must state that the official repository is "
-                "public"
+                "public (仓库已公开)"
             )
-        if "private vulnerability reporting enabled" not in _flat(text):
+        if "private vulnerability reporting 已开启" not in _flat(text):
             findings.append(
                 "README.md: must state that GitHub private vulnerability "
-                "reporting is enabled on the official repository"
+                "reporting is enabled on the official repository "
+                "(private vulnerability reporting 已开启)"
+            )
+        if RELEASE_URL not in text:
+            findings.append(
+                "README.md: must link the live v0.3.0-beta.1 GitHub "
+                f"prerelease at exactly {RELEASE_URL}"
             )
         if "blocked" in text.lower():
             findings.append(
@@ -387,8 +405,13 @@ def check_docs(findings: list[str]) -> None:
         if "blocked" in lowered:
             findings.append(
                 "PUBLIC_RELEASE_CHECKLIST.md: stale BLOCKED release status "
-                "— the source is public; only the v0.3.0-beta.1 prerelease "
-                "tag remains"
+                "— the source is public and the v0.3.0-beta.1 prerelease "
+                "shipped"
+            )
+        if RELEASE_URL not in text:
+            findings.append(
+                "PUBLIC_RELEASE_CHECKLIST.md: must record the live "
+                f"v0.3.0-beta.1 GitHub prerelease at exactly {RELEASE_URL}"
             )
         if "the source is public" not in _flat(text):
             findings.append(
@@ -418,23 +441,22 @@ def check_docs(findings: list[str]) -> None:
                     f"the resolved {phrase!r} gate — the flip and its "
                     "post-flip settings are complete and must stay recorded"
                 )
-        for phrase in ("visibility", "vulnerability reporting", "export"):
-            if any(phrase in item for item in unchecked):
-                findings.append(
-                    "PUBLIC_RELEASE_CHECKLIST.md: stale unchecked "
-                    f"{phrase!r} blocker — that gate is resolved; a "
-                    "regression to the pre-flip state is untruthful"
-                )
-        # Exactly one operational action remains: pushing the canonical
-        # prerelease tag after this status PR merges and protected-main CI
-        # passes. (The len check short-circuits before unchecked[0].)
-        if not (len(unchecked) == 1
-                and "v0.3.0-beta.1" in unchecked[0]
-                and "prerelease tag" in unchecked[0]):
+        # The v0.3.0-beta.1 prerelease shipped (tag pushed, release
+        # workflow succeeded, GitHub prerelease live): it must stay
+        # recorded as a checked item, and no unchecked operational
+        # action may remain.
+        if unchecked:
             findings.append(
-                "PUBLIC_RELEASE_CHECKLIST.md: exactly one unchecked item "
-                "must remain — the pending v0.3.0-beta.1 prerelease tag "
-                "(the sole remaining operational action)"
+                "PUBLIC_RELEASE_CHECKLIST.md: no unchecked operational "
+                "action may remain — the v0.3.0-beta.1 prerelease "
+                f"shipped; stale unchecked items: {unchecked}"
+            )
+        if not any("v0.3.0-beta.1" in item and "prerelease tag" in item
+                   for item in checked):
+            findings.append(
+                "PUBLIC_RELEASE_CHECKLIST.md: no checked item records the "
+                "shipped v0.3.0-beta.1 prerelease tag and its GitHub "
+                "prerelease"
             )
         if not any("official repository" in item
                    and "reviewed clean root commit" in item
@@ -470,10 +492,12 @@ def check_notices(findings: list[str]) -> None:
         return
     text = readme.read_text(encoding="utf-8")
     plain = text.replace("**", "").lower()
-    if "unofficial" not in plain or "not affiliated with anthropic" not in plain:
-        findings.append("README.md: unaffiliated notice missing")
-    if "does not bypass safeguards" not in plain:
-        findings.append("README.md: does-not-bypass-safeguards notice missing")
+    if "非官方" not in plain or "与 anthropic 无关" not in plain:
+        findings.append("README.md: unaffiliated notice missing "
+                        "(非官方 / 与 Anthropic 无关)")
+    if "不绕过任何安全机制" not in plain:
+        findings.append("README.md: does-not-bypass-safeguards notice "
+                        "missing (不绕过任何安全机制)")
     for path in ("SECURITY.md", "PUBLIC_RELEASE_CHECKLIST.md",
                  ".github/workflows/ci.yml"):
         if not (REPO / path).is_file():
@@ -486,12 +510,13 @@ def check_notices(findings: list[str]) -> None:
 
 def check_beginner_readme(findings: list[str], text: str,
                           plain: str) -> None:
-    """Beginner-first landing-page contract: plain-words explanation, the
-    preserved Session paused screenshot with an indexable transcription,
-    explicit no-bypass behavior, and links into docs/."""
+    """Beginner-first landing-page contract: plain-words Chinese
+    explanation, the preserved Session paused screenshot with its exact
+    English transcription kept indexable, explicit Chinese no-bypass
+    behavior, and links into docs/."""
     flat = " ".join(plain.split())
-    for needle in ("local python wrapper", "not a model",
-                   "not an anthropic product"):
+    for needle in ("本地 python 封装", "不是模型",
+                   "不是 anthropic 的产品"):
         if needle not in flat:
             findings.append(
                 f"README.md: beginner explanation missing ({needle!r})")
@@ -508,9 +533,9 @@ def check_beginner_readme(findings: list[str], text: str,
             findings.append(
                 "README.md: indexable Session paused transcription "
                 f"missing ({needle!r})")
-    for needle in ("does not continue a paused run",
-                   "does not switch models",
-                   "a real pause is recorded and the run stops"):
+    for needle in ("不会继续已暂停的运行",
+                   "不会切换模型",
+                   "真实的暂停会被记录"):
         if needle not in flat:
             findings.append(
                 f"README.md: no-bypass behavior wording missing ({needle!r})")
@@ -526,24 +551,25 @@ def check_evidence_readme(findings: list[str], text: str,
                           plain: str) -> None:
     """Evidence-first README contract: explicit why-try / why-trust /
     audience / limits sections backed only by verified evidence, a link
-    to the privacy-safe validation record, and no marketing claims.
-    Needles are short phrases, never snapshots or exact counts."""
+    to the privacy-safe validation record, and no marketing claims in
+    either language. Prose needles are Chinese; evidence strings
+    (marker, cost, flags, versions) stay verbatim."""
     flat = " ".join(plain.split())
-    for heading in ("## Why try it?", "## Why trust it?",
-                    "## Who should try it", "## Current limits"):
+    for heading in ("## 为什么值得一试", "## 凭什么信它",
+                    "## 适合谁", "## 目前的限制"):
         if heading not in text:
             findings.append(
                 f"README.md: evidence section heading missing ({heading!r})")
     # Why try it? — the practical gain, without promising pause avoidance.
-    for needle in ("repeatable", "pinned", "no automatic fallback",
-                   "exact-lane", "does not guarantee"):
+    for needle in ("每次拼出同样的简报", "锁定", "不自动 fallback",
+                   "自己的 manifest", "不保证"):
         if needle not in flat:
             findings.append(
                 f"README.md: why-try wording missing ({needle!r})")
     # Why trust it? — only the verified evidence.
-    for needle in ("500+", "protected", "standard library",
-                   "every reachable", "offline", "commit shas",
-                   "--max-budget-usd 0.5", "smoke-test fixture",
+    for needle in ("500+", "受保护", "标准库",
+                   "每一个可达的", "离线", "commit sha",
+                   "--max-budget-usd 0.5", "冒烟测试的固定参数",
                    "$0.15400099999999997", "haiku", "claude code 2.1.208"):
         if needle not in flat:
             findings.append(
@@ -554,20 +580,22 @@ def check_evidence_readme(findings: list[str], text: str,
     if "PURE" not in text:
         findings.append("README.md: the audited PURE verdict is missing")
     # Audience: who it is for, who it is not for.
-    for needle in ("orchestrator", "hermes", "not a claude replacement",
-                   "one-off chat"):
+    for needle in ("orchestrator", "hermes", "不能替代 claude",
+                   "随手聊两句"):
         if needle not in flat:
             findings.append(
                 f"README.md: audience wording missing ({needle!r})")
     # Current limits: honest edges of the public beta.
-    for needle in ("public beta", "fleet scheduler", "same uid",
-                   "process command line", "manual"):
+    for needle in ("公开 beta", "fleet scheduler", "同一 uid",
+                   "进程的命令行", "配置全靠手动"):
         if needle not in flat:
             findings.append(
                 f"README.md: current-limits wording missing ({needle!r})")
     if "docs/VALIDATION.md" not in text:
         findings.append("README.md: link to docs/VALIDATION.md missing")
-    for banned in ("production-ready", "production ready"):
+    for banned in ("production-ready", "production ready",
+                   "赋能", "无缝", "重磅", "最佳实践",
+                   "完整生命周期", "可复现证据"):
         if banned in flat:
             findings.append(
                 f"README.md: unverified marketing claim ({banned!r})")
@@ -580,12 +608,13 @@ def check_lifecycle_docs(findings: list[str], readme_text: str) -> None:
     the lane's terminal state — never repeated ``--once`` scans — in the
     README and the Quickstart. The deep reference still documents every
     watch mode and is out of scope here."""
-    docs = [("README.md", readme_text)]
+    docs = [("README.md", readme_text, "终态")]
     quickstart = REPO / "docs" / "QUICKSTART.md"
     if quickstart.is_file():
         docs.append(("docs/QUICKSTART.md",
-                     quickstart.read_text(encoding="utf-8")))
-    for name, text in docs:
+                     quickstart.read_text(encoding="utf-8"),
+                     "terminal state"))
+    for name, text, terminal in docs:
         if "--follow" not in text:
             findings.append(
                 f"{name}: the beginner watch lifecycle must use one "
@@ -594,9 +623,10 @@ def check_lifecycle_docs(findings: list[str], readme_text: str) -> None:
             findings.append(
                 f"{name}: beginner docs must not teach repeated --once "
                 "scans — one --follow watcher exits at the terminal state")
-        if "terminal state" not in _flat(text):
+        if terminal not in _flat(text):
             findings.append(
-                f"{name}: must say the watcher exits at the terminal state")
+                f"{name}: must say the watcher exits at the terminal "
+                f"state ({terminal!r})")
 
 
 def check_validation_record(findings: list[str]) -> None:
