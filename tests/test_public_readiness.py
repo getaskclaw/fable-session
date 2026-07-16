@@ -387,7 +387,7 @@ class TestBeginnerReadme(unittest.TestCase):
 
     def test_readme_opens_with_a_one_sentence_beginner_explanation(self):
         text = _norm(self.read())
-        for needle in ("本地 python 封装",
+        for needle in ("本地 python 工具",
                        "claude code",
                        "不是模型",
                        "不是 anthropic 的产品"):

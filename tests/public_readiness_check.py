@@ -52,7 +52,7 @@ Scope and rules:
   Chinese; exact commands, flags, URLs, evidence strings, and the
   verbatim English ``Session paused`` transcription stay untranslated;
 - verifies the beginner-first README contract: the plain-words
-  explanation (本地 Python 封装 for the Claude Code CLI — 不是模型,
+  explanation (本地 Python 工具 for the Claude Code CLI — 不是模型,
   不是 Anthropic 的产品), the preserved ``Session paused``
   screenshot at docs/assets/fable-5-session-paused.jpg with its visible
   message transcribed as indexable plain English text, the Chinese
@@ -515,7 +515,7 @@ def check_beginner_readme(findings: list[str], text: str,
     English transcription kept indexable, explicit Chinese no-bypass
     behavior, and links into docs/."""
     flat = " ".join(plain.split())
-    for needle in ("本地 python 封装", "不是模型",
+    for needle in ("本地 python 工具", "不是模型",
                    "不是 anthropic 的产品"):
         if needle not in flat:
             findings.append(
