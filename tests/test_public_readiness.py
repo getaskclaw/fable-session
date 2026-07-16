@@ -264,13 +264,13 @@ class TestReadmeNotices(unittest.TestCase):
         self.assertTrue(self.read().lstrip().startswith("# fable-session"))
 
     def test_unaffiliated_notice_is_obvious(self):
+        # The landing page is Simplified Chinese; the notice is too.
         text = self.read()
-        self.assertIn("Unofficial", text)
-        self.assertIn("not affiliated with Anthropic", text)
+        self.assertIn("非官方", text)
+        self.assertIn("与 Anthropic 无关", text)
 
     def test_does_not_bypass_safeguards_is_obvious(self):
-        self.assertIn("does not bypass safeguards", self.read().lower()
-                      .replace("**", ""))
+        self.assertIn("不绕过任何安全机制", self.read().replace("**", ""))
 
     def test_examples_use_only_the_canonical_cli(self):
         # New docs use `fable-session run|audit|watch`; the legacy names may
@@ -292,7 +292,7 @@ class TestPublicBetaDocs(unittest.TestCase):
 
     def test_readme_has_an_installation_section(self):
         text = self.read()
-        self.assertIn("## Install", text)
+        self.assertIn("## 安装", text)
         # Pre-index beta: every install form is tag-pinned to the reviewed
         # prerelease tag — never a bare index name.
         pinned = "git+https://github.com/getaskclaw/fable-session@v0.3.0-beta.1"
@@ -316,7 +316,7 @@ class TestPublicBetaDocs(unittest.TestCase):
 
     def test_readme_pre_index_warning_precedes_every_install_command(self):
         text = self.read()
-        warning = text.find("not published on PyPI")
+        warning = text.find("没有发布到 PyPI")
         self.assertNotEqual(warning, -1, "the pre-index warning is missing")
         installs = [idx for idx in (text.find("pipx install"),
                                     text.find("uv tool install"),
@@ -326,10 +326,18 @@ class TestPublicBetaDocs(unittest.TestCase):
         self.assertLess(warning, min(installs),
                         "the pre-index warning must come before every "
                         "install command")
-        # Honest availability claim: tag-pinned installs work only once the
-        # public tag exists.
-        self.assertIn("only after", text)
-        self.assertIn("tag exists", text)
+
+    def test_readme_links_the_live_prerelease(self):
+        # The v0.3.0-beta.1 tag and GitHub prerelease exist: the README
+        # must point at the exact releases/tag URL so the tag-pinned
+        # install commands are verifiably live.
+        text = self.read()
+        release_url = ("https://github.com/getaskclaw/fable-session"
+                       "/releases/tag/v0.3.0-beta.1")
+        self.assertIn(release_url, text)
+        self.assertLess(text.find(release_url), text.find("pipx install"),
+                        "the live-prerelease pointer belongs with the "
+                        "install warning, before the commands")
 
     def test_readme_lists_prerequisites_and_the_tested_combination(self):
         text = self.read()
@@ -379,21 +387,21 @@ class TestBeginnerReadme(unittest.TestCase):
 
     def test_readme_opens_with_a_one_sentence_beginner_explanation(self):
         text = _norm(self.read())
-        for needle in ("local python wrapper",
+        for needle in ("本地 python 工具",
                        "claude code",
-                       "not a model",
-                       "not an anthropic product"):
+                       "不是模型",
+                       "不是 anthropic 的产品"):
             self.assertIn(needle, text,
                           f"beginner explanation missing: {needle!r}")
 
     def test_readme_shows_the_screenshot_near_the_top(self):
         text = self.read()
-        self.assertIn("Have you seen this?", text)
+        self.assertIn("你见过这个画面吗", text)
         self.assertIn(SCREENSHOT_RELPATH, text)
-        # "Near the top": before the Install section, not buried below it.
+        # "Near the top": before the install section, not buried below it.
         self.assertLess(text.find(SCREENSHOT_RELPATH),
-                        text.find("## Install"),
-                        "screenshot must appear before the Install section")
+                        text.find("## 安装"),
+                        "screenshot must appear before the install section")
 
     def test_readme_transcribes_the_screenshot_as_indexable_text(self):
         text = self.read()
@@ -417,15 +425,29 @@ class TestBeginnerReadme(unittest.TestCase):
 
     def test_readme_spells_out_what_it_never_does_to_a_paused_run(self):
         flat = _norm(self.read())
-        for needle in ("does not continue a paused run",
-                       "does not edit or retry a flagged prompt",
-                       "does not switch models",
-                       "a real pause is recorded and the run stops"):
+        for needle in ("不会继续已暂停的运行",
+                       "不会修改或重试被标记的 prompt",
+                       "不会切换模型",
+                       "真实的暂停会被记录"):
             self.assertIn(needle, flat,
                           f"no-bypass wording missing: {needle!r}")
 
+    def test_readme_explains_the_pause_in_chinese_right_after_the_shot(self):
+        # The English transcription stays verbatim for search; the very
+        # next prose must say, in Chinese, what fable-session never does
+        # after a real pause.
+        text = self.read()
+        transcription_end = text.find("2. Edit prompt and retry with Fable 5")
+        self.assertNotEqual(transcription_end, -1)
+        explanation = text.find("不会继续已暂停的运行")
+        self.assertNotEqual(explanation, -1)
+        self.assertLess(transcription_end, explanation)
+        self.assertLess(explanation - transcription_end, 400,
+                        "the Chinese no-bypass explanation must follow "
+                        "the transcription immediately")
+
     def test_readme_keeps_a_plain_privacy_warning(self):
-        self.assertIn("never put secrets", _norm(self.read()))
+        self.assertIn("不要把密钥写进任务文件", _norm(self.read()))
 
     def test_readme_links_quickstart_and_reference(self):
         text = self.read()
@@ -433,10 +455,12 @@ class TestBeginnerReadme(unittest.TestCase):
         self.assertIn("docs/REFERENCE.md", text)
 
     def test_readme_keeps_natural_discovery_phrases(self):
+        # What a stuck user would actually search for — English terms
+        # stay English, the concepts are findable in Chinese.
         text = self.read()
         for phrase in ("Claude Code", "Fable 5", "Session paused",
-                       "bounded context", "no automatic fallback",
-                       "tmux", "JSONL", "model audit"):
+                       "有边界的上下文", "不自动 fallback",
+                       "tmux", "JSONL", "audit", "manifest"):
             self.assertIn(phrase, text,
                           f"discovery phrase missing: {phrase!r}")
 
@@ -478,23 +502,23 @@ class TestEvidenceFirstReadme(unittest.TestCase):
 
     def test_readme_has_the_four_evidence_sections(self):
         text = self.read()
-        for heading in ("## Why try it?", "## Why trust it?",
-                        "## Who should try it", "## Current limits"):
+        for heading in ("## 为什么值得一试", "## 凭什么信它",
+                        "## 适合谁", "## 目前的限制"):
             self.assertIn(heading, text, f"heading missing: {heading!r}")
 
     def test_why_try_names_the_practical_gains_without_promises(self):
         flat = _norm(self.read())
-        for needle in ("repeatable", "pinned", "no automatic fallback",
-                       "exact-lane", "model", "audit"):
+        for needle in ("每次拼出同样的简报", "锁定", "不自动 fallback",
+                       "自己的 manifest", "模型", "audit"):
             self.assertIn(needle, flat, f"why-try gain missing: {needle!r}")
         # Never a promise of pause avoidance.
-        self.assertIn("does not guarantee", flat)
+        self.assertIn("不保证", flat)
 
     def test_why_trust_uses_only_the_verified_evidence(self):
         text = self.read()
         flat = _norm(text)
-        for needle in ("500+", "protected", "standard library",
-                       "every reachable", "offline", "commit shas",
+        for needle in ("500+", "受保护", "标准库",
+                       "每一个可达的", "离线", "commit sha",
                        "claude code 2.1.208", "stdin", "haiku"):
             self.assertIn(needle, flat, f"evidence missing: {needle!r}")
         # The one real smoke, quoted exactly.
@@ -503,18 +527,18 @@ class TestEvidenceFirstReadme(unittest.TestCase):
         self.assertIn(SMOKE_COST, text)
         # The budget was a smoke-test fixture, never a normal default.
         self.assertIn(SMOKE_BUDGET_FLAG, text)
-        self.assertIn("smoke-test fixture", flat)
+        self.assertIn("冒烟测试的固定参数", flat)
 
     def test_audience_covers_fit_and_non_fit(self):
         flat = _norm(self.read())
         for needle in ("orchestrator", "hermes",
-                       "not a claude replacement", "one-off chat"):
+                       "不能替代 claude", "随手聊两句"):
             self.assertIn(needle, flat, f"audience wording missing: {needle!r}")
 
     def test_current_limits_are_honest(self):
         flat = _norm(self.read())
-        for needle in ("public beta", "fleet scheduler", "same uid",
-                       "process command line", "manual",
+        for needle in ("公开 beta", "fleet scheduler", "同一 uid",
+                       "进程的命令行", "配置全靠手动",
                        "claude code 2.1.208"):
             self.assertIn(needle, flat, f"limit missing: {needle!r}")
 
@@ -530,6 +554,16 @@ class TestEvidenceFirstReadme(unittest.TestCase):
         self.assertNotRegex(plain, r"\bbest\b",
                             "superlative 'best' is banned")
 
+    def test_readme_avoids_translated_marketing_chinese(self):
+        # The Chinese must read like a developer wrote it: no marketing
+        # words, no translation-tone boilerplate.
+        flat = _norm(self.read())
+        for banned in ("赋能", "无缝", "重磅", "最佳实践", "一站式",
+                       "完整生命周期", "可复现证据", "它想解决的问题",
+                       "操作者", "技术 beta"):
+            self.assertNotIn(banned, flat,
+                             f"translated-marketing wording: {banned!r}")
+
 
 class TestOneWatchFollowLifecycle(unittest.TestCase):
     """Beginner docs teach exactly one `watch --manifest ... --follow`
@@ -537,17 +571,21 @@ class TestOneWatchFollowLifecycle(unittest.TestCase):
     scans. The deep reference still documents every watch mode."""
 
     def docs(self):
-        return (("README.md", (REPO / "README.md").read_text("utf-8")),
-                ("docs/QUICKSTART.md", QUICKSTART.read_text("utf-8")))
+        # (name, text, terminal-state needle) — the README says it in
+        # Chinese, the Quickstart still in English.
+        return (("README.md", (REPO / "README.md").read_text("utf-8"),
+                 "终态"),
+                ("docs/QUICKSTART.md", QUICKSTART.read_text("utf-8"),
+                 "terminal state"))
 
     def test_beginner_docs_watch_with_follow_not_once(self):
-        for name, text in self.docs():
+        for name, text, terminal in self.docs():
             with self.subTest(doc=name):
                 self.assertIn("--follow", text,
                               f"{name}: beginner watch must use --follow")
                 self.assertNotIn("--once", text,
                                  f"{name}: no repeated --once scans")
-                self.assertIn("terminal state", _norm(text),
+                self.assertIn(terminal, _norm(text),
                               f"{name}: watcher must exit at terminal state")
 
     def test_quickstart_audits_after_the_watcher_exits(self):
